@@ -50,6 +50,24 @@ Saved /home/you/image.iso (4.6 GB, checksum verified)
 
 ## Install
 
+Download `dm` for your system from the [latest release](https://github.com/ramavats/dame/releases/latest):
+
+| System | File |
+|---|---|
+| Windows (x64) | [dm-windows-x64.zip](https://github.com/ramavats/dame/releases/latest/download/dm-windows-x64.zip) |
+| macOS (Apple silicon) | [dm-macos-arm64.tar.gz](https://github.com/ramavats/dame/releases/latest/download/dm-macos-arm64.tar.gz) |
+| macOS (Intel) | [dm-macos-x64.tar.gz](https://github.com/ramavats/dame/releases/latest/download/dm-macos-x64.tar.gz) |
+| Linux (x64; Ubuntu 22.04, Debian 12 or newer) | [dm-linux-x64.tar.gz](https://github.com/ramavats/dame/releases/latest/download/dm-linux-x64.tar.gz) |
+
+Unpack it and move `dm` to a folder on your `PATH`. Checksums are in `SHA256SUMS` on the release page.
+
+The programs are not signed yet, so your system may warn you the first time:
+
+- **Windows:** choose *More info*, then *Run anyway*.
+- **macOS:** run `xattr -d com.apple.quarantine dm` in the folder where you unpacked it.
+
+### From source
+
 You need [Rust](https://rustup.rs) 1.90 or newer and a C compiler.
 
 ```sh
@@ -135,12 +153,13 @@ More connections help when the server limits each one. They don't help when your
 
 ## Status
 
-The engine and command line work, and every change is tested on **Linux, Windows and macOS**. Most hands-on use so far has been on Linux. Two things have no automatic test yet: Ctrl-C on Windows, and saving headers in a real credential store.
+The engine and command line work, and every change is tested on **Linux, Windows and macOS**. That includes killing `dm` mid-download, pressing Ctrl-C, and saving headers in each system's real credential store. This is an early release, so expect rough edges.
 
 Known limits:
 
 - Only one `dm` can transfer at a time. Meanwhile, others can `list` and `show`.
 - Redirects from HTTPS to plain HTTP are refused.
+- On Windows, very large files pause briefly at the start when several connections are used, because Windows fills the gaps with zeros. A 4 GB file paused for 1 to 3 seconds on an SSD. A hard disk will take longer; `--segments 1` avoids it.
 - URLs are stored as given, so tokens in a query string end up in the local database.
 
 Planned: a desktop app, browser extensions and mobile apps on the same engine.

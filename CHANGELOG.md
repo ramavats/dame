@@ -1,0 +1,33 @@
+# Changelog
+
+## 0.1.0
+
+The first release of Dame: a fast download manager for the command line. The command is `dm`.
+
+```sh
+dm get https://example.com/image.iso
+```
+
+- Resumes after a pause, a crash or a lost connection, but only if the server's file is unchanged.
+- Uses up to 4 connections for large files.
+- Runs a queue with priorities, limits per host and speed limits.
+- Retries temporary failures and checks SHA-256 checksums.
+- Keeps login headers in the system's credential store.
+- Never overwrites your files.
+
+### Which file to download
+
+| System | File |
+|---|---|
+| Windows (x64) | `dm-windows-x64.zip` |
+| macOS (Apple silicon) | `dm-macos-arm64.tar.gz` |
+| macOS (Intel) | `dm-macos-x64.tar.gz` |
+| Linux (x64; Ubuntu 22.04, Debian 12 or newer) | `dm-linux-x64.tar.gz` |
+
+The programs are not signed yet, so Windows and macOS may warn you the first time. The [README](https://github.com/ramavats/dame#install) explains what to do.
+
+### Known limits
+
+- Only one `dm` can transfer at a time.
+- Downloads stop when you close the terminal. `dm run` continues queued ones, and `dm resume` continues a single one.
+- On Windows, very large files pause briefly at the start when several connections are used.

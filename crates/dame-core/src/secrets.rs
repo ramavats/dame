@@ -45,7 +45,8 @@ impl OsSecretStore {
 
 impl SecretStore for OsSecretStore {
     fn put(&self, id: &str, value: &str) -> Persistence {
-        match Self::entry(id).and_then(|e| e.set_password(value)) {
+        // As bytes, because Windows stores text as UTF-16 and allows only 2560 bytes.
+        match Self::entry(id).and_then(|e| e.set_secret(value.as_bytes())) {
             Ok(()) => Persistence::Persistent,
             Err(e) => {
                 tracing::warn!(error = %e, "credential store unavailable; keeping headers in memory");
@@ -54,9 +55,10 @@ impl SecretStore for OsSecretStore {
         }
     }
     fn get(&self, id: &str) -> Option<String> {
-        self.fallback
-            .get(id)
-            .or_else(|| Self::entry(id).and_then(|e| e.get_password()).ok())
+        self.fallback.get(id).or_else(|| {
+            let bytes = Self::entry(id).and_then(|e| e.get_secret()).ok()?;
+            String::from_utf8(bytes).ok()
+        })
     }
     fn delete(&self, id: &str) {
         self.fallback.delete(id);

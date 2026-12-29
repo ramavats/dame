@@ -27,6 +27,7 @@ jobs:
           - { name: Linux, os: ubuntu-latest }
           - { name: Windows, os: windows-latest }
           - { name: macOS, os: macos-latest }
+          - { name: macOS-Intel, os: macos-15-intel }
     steps:
       - uses: actions/checkout@v7
       # The version comes from rust-toolchain.toml.
@@ -38,6 +39,17 @@ jobs:
         run: cargo clippy --locked --all-targets -- -D warnings
       - name: Test
         run: cargo test --locked --no-fail-fast
+      - name: Test the real credential store
+        timeout-minutes: 5
+        shell: bash
+        run: |
+          test="cargo test --locked -p dame --test cli -- --ignored"
+          if [ "$RUNNER_OS" = Linux ]; then
+            sudo apt-get update -q && sudo apt-get install -qy gnome-keyring dbus-daemon
+            dbus-run-session -- bash -ec "printf test | gnome-keyring-daemon --unlock --components=secrets; $test"
+          else
+            $test
+          fi
       - name: Build
         run: cargo build --locked --release -p dame
       - uses: actions/upload-artifact@v7

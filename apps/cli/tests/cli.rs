@@ -1,8 +1,9 @@
 //! Runs the real binary, including killing it mid-download.
 
-use std::process::{Command, Output, Stdio};
+use std::process::{Child, Command, Output, Stdio};
 use std::time::{Duration, Instant};
 
+use dame_core::View;
 use tempfile::TempDir;
 use test_server::{Reply, TestServer};
 
@@ -12,7 +13,40 @@ fn dm(state: &TempDir, args: &[&str]) -> Command {
     c.stdout(Stdio::piped()).stderr(Stdio::piped());
     // Never touch the developer's real credential store.
     c.env("DBUS_SESSION_BUS_ADDRESS", "unix:path=/nonexistent");
+    // Its own hidden console, so that Ctrl-C reaches only this process.
+    #[cfg(windows)]
+    std::os::windows::process::CommandExt::creation_flags(&mut c, 0x0800_0000);
     c
+}
+
+#[cfg(unix)]
+fn press_ctrl_c(child: &Child) {
+    let kill = Command::new("kill")
+        .args(["-INT", &child.id().to_string()])
+        .status();
+    assert!(kill.unwrap().success());
+}
+
+/// Windows sends Ctrl-C to a console, so a helper has to join the child's console first.
+#[cfg(windows)]
+fn press_ctrl_c(child: &Child) {
+    let script = r#"
+        $k = Add-Type -PassThru -Namespace W -Name K -MemberDefinition '
+            [DllImport("kernel32.dll")] public static extern bool FreeConsole();
+            [DllImport("kernel32.dll")] public static extern bool AttachConsole(uint pid);
+            [DllImport("kernel32.dll")] public static extern bool SetConsoleCtrlHandler(IntPtr handler, bool add);
+            [DllImport("kernel32.dll")] public static extern bool GenerateConsoleCtrlEvent(uint key, uint group);'
+        [void]$k::FreeConsole()
+        if (-not $k::AttachConsole(CHILD)) { exit 3 }
+        [void]$k::SetConsoleCtrlHandler([IntPtr]::Zero, $true)
+        if (-not $k::GenerateConsoleCtrlEvent(0, 0)) { exit 4 }
+        exit 0"#
+        .replace("CHILD", &child.id().to_string());
+    let out = Command::new("powershell")
+        .args(["-NoProfile", "-NonInteractive", "-Command", &script])
+        .output()
+        .unwrap();
+    assert!(out.status.success(), "{:?} {}", out.status, text(&out));
 }
 
 fn text(o: &Output) -> String {
@@ -79,8 +113,6 @@ async fn sigkill_then_resume() {
     assert_eq!(std::fs::read_dir(dest.path()).unwrap().count(), 1);
 }
 
-// Windows has no way to send Ctrl-C to just one process.
-#[cfg(unix)]
 #[tokio::test(flavor = "multi_thread")]
 async fn ctrl_c_pauses() {
     let server = slow_then_fast().await;
@@ -90,16 +122,73 @@ async fn ctrl_c_pauses() {
         .spawn()
         .unwrap();
     wait_for(|| listing(&state).contains("downloading"));
-    let kill = Command::new("kill")
-        .args(["-INT", &child.id().to_string()])
-        .status();
-    assert!(kill.unwrap().success());
+    press_ctrl_c(&child);
     let out = child.wait_with_output().unwrap();
     assert_eq!(out.status.code(), Some(130), "{}", text(&out));
     assert!(text(&out).contains("dm resume"));
     let id = listing(&state)[..8].to_string();
     assert!(dm(&state, &["resume", &id]).status().unwrap().success());
     assert!(std::fs::read(dest.path().join("f.bin")).unwrap() == data());
+}
+
+/// Whether the credential store has headers for this download.
+#[cfg(target_os = "macos")]
+fn is_saved(id: &str) -> bool {
+    // Reading what another program saved makes macOS ask the user. Looking it up doesn't.
+    let found = Command::new("security")
+        .args(["find-generic-password", "-s", "dame", "-a", id])
+        .output();
+    found.unwrap().status.success()
+}
+
+#[cfg(not(target_os = "macos"))]
+fn is_saved(id: &str) -> bool {
+    use dame_core::{OsSecretStore, SecretStore};
+    // The store blocks, which async threads don't allow.
+    let look = || OsSecretStore::default().get(id).is_some();
+    std::thread::scope(|s| s.spawn(look).join().unwrap())
+}
+
+/// Queue in one process and download in another, so the headers must have been saved.
+/// CI runs this on every system. It cleans up after itself.
+#[ignore = "uses the real credential store"]
+#[tokio::test(flavor = "multi_thread")]
+async fn headers_are_saved_in_the_real_credential_store() {
+    // Longer than Windows could hold as UTF-16.
+    let token = "s3cret".repeat(300);
+    let expected = token.clone();
+    let server = TestServer::start(move |req, _| match req.header("x-key") {
+        Some(k) if k == expected => Reply::file(req, b"ok", "\"v\""),
+        _ => Reply::new(401, ""),
+    })
+    .await;
+    let (state, dest) = (TempDir::new().unwrap(), TempDir::new().unwrap());
+    let dir = dest.path().to_str().unwrap();
+    let real = |args: &[&str]| {
+        let mut c = dm(&state, args);
+        match std::env::var("DBUS_SESSION_BUS_ADDRESS") {
+            Ok(bus) => c.env("DBUS_SESSION_BUS_ADDRESS", bus),
+            Err(_) => c.env_remove("DBUS_SESSION_BUS_ADDRESS"),
+        };
+        c.output().unwrap()
+    };
+    let (url, header) = (server.url("/f"), format!("X-Key: {token}"));
+
+    let added = real(&["add", &url, "-d", dir, "-H", &header]);
+    assert!(added.status.success(), "{}", text(&added));
+    assert!(!text(&added).contains("memory only"), "{}", text(&added));
+    for file in std::fs::read_dir(state.path()).unwrap() {
+        let bytes = std::fs::read(file.unwrap().path()).unwrap_or_default();
+        assert!(!bytes.windows(12).any(|w| w == b"s3crets3cret"));
+    }
+    let view = View::open(state.path()).unwrap().unwrap();
+    let id = view.list().unwrap()[0].id.clone();
+    assert!(is_saved(&id));
+
+    let ran = real(&["run"]);
+    assert!(ran.status.success(), "{}", text(&ran));
+    assert_eq!(std::fs::read(dest.path().join("f")).unwrap(), b"ok");
+    assert!(!is_saved(&id), "headers outlived the download");
 }
 
 // Elsewhere this would use the real credential store.
@@ -126,8 +215,6 @@ async fn headers_work_without_a_credential_store() {
     );
 }
 
-// Windows has no way to send Ctrl-C to just one process.
-#[cfg(unix)]
 #[tokio::test(flavor = "multi_thread")]
 async fn queue_survives_ctrl_c_and_reports_failures() {
     let server = TestServer::start(|req, i| match req.path.as_str() {
@@ -148,10 +235,7 @@ async fn queue_survives_ctrl_c_and_reports_failures() {
 
     let child = dm(&state, &["run"]).spawn().unwrap();
     wait_for(|| listing(&state).matches("downloading").count() == 2);
-    let kill = Command::new("kill")
-        .args(["-INT", &child.id().to_string()])
-        .status();
-    assert!(kill.unwrap().success());
+    press_ctrl_c(&child);
     let out = child.wait_with_output().unwrap();
     assert_eq!(out.status.code(), Some(130), "{}", text(&out));
     assert_eq!(listing(&state).matches("queued").count(), 3);

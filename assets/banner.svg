@@ -1,0 +1,19 @@
+<svg xmlns="http://www.w3.org/2000/svg" width="1200" height="320" viewBox="0 0 1200 320" role="img" aria-label="dm, a download manager that never corrupts your files">
+  <rect width="1200" height="320" rx="16" fill="#12181f"/>
+  <text x="72" y="142" font-family="ui-monospace,SFMono-Regular,Menlo,Consolas,monospace" font-size="96" font-weight="700" fill="#f4f1ea">dm</text>
+  <text x="212" y="112" font-family="system-ui,-apple-system,Segoe UI,Helvetica,Arial,sans-serif" font-size="32" font-weight="600" fill="#f4f1ea">Downloads that survive anything.</text>
+  <text x="212" y="148" font-family="system-ui,-apple-system,Segoe UI,Helvetica,Arial,sans-serif" font-size="21" fill="#97a3b0">Dropped connections, crashes, full disks, files that change halfway.</text>
+  <g>
+    <rect x="72" y="208" width="1056" height="28" rx="6" fill="#222c37"/>
+    <rect x="72" y="208" width="232" height="28" rx="6" fill="#f2a541"/>
+    <rect x="336" y="208" width="176" height="28" fill="#4fb3a5"/>
+    <rect x="600" y="208" width="204" height="28" fill="#6c9be0"/>
+    <rect x="864" y="208" width="120" height="28" fill="#d9737a"/>
+  </g>
+  <g font-family="ui-monospace,SFMono-Regular,Menlo,Consolas,monospace" font-size="17" fill="#97a3b0">
+    <text x="72" y="268">connection 1</text>
+    <text x="336" y="268">connection 2</text>
+    <text x="600" y="268">connection 3</text>
+    <text x="864" y="268">connection 4</text>
+  </g>
+</svg>

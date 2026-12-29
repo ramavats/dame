@@ -1,0 +1,14 @@
+[package]
+name = "test-server"
+version.workspace = true
+edition.workspace = true
+rust-version.workspace = true
+publish.workspace = true
+repository.workspace = true
+description = "HTTP server that misbehaves on request, for tests"
+
+[lints]
+workspace = true
+
+[dependencies]
+tokio = { version = "1.55.1", features = ["rt", "net", "io-util", "time", "sync"] }

@@ -1,5 +1,5 @@
 <p align="center">
-  <img src="assets/banner.svg" alt="dm: downloads that survive anything" width="100%">
+  <img src="assets/banner.svg" alt="Dame: Spanish for give me. Picks up where it left off." width="100%">
 </p>
 
 <p align="center">
@@ -10,6 +10,7 @@
 </p>
 
 <p align="center">
+  <b>Dame</b> <i>(DAH-meh)</i> is Spanish for “give me”, and its command is <code>dm</code>.<br>
   A fast download manager for the command line, and a Rust engine you can build on.<br>
   No account, no ads, no telemetry.
 </p>
@@ -50,14 +51,14 @@ Saved /home/you/image.iso (4.6 GB, checksum verified)
 You need [Rust](https://rustup.rs) 1.90 or newer and a C compiler.
 
 ```sh
-cargo install --locked --git https://github.com/ramavats/download-manager dm-cli
+cargo install --locked --git https://github.com/ramavats/dame dame
 ```
 
 Or build it from a clone:
 
 ```sh
-git clone https://github.com/ramavats/download-manager
-cd download-manager
+git clone https://github.com/ramavats/dame
+cd dame
 cargo build --release        # creates target/release/dm
 ```
 
@@ -152,7 +153,7 @@ cargo run --release -p benchmarks    # about 20 seconds
 
 | Folder | Contents |
 |---|---|
-| `crates/download-core` | The engine |
+| `crates/dame-core` | The engine |
 | `crates/test-server` | An HTTP server that misbehaves on request, for the tests |
 | `apps/cli` | The `dm` command |
 | `benchmarks` | Speed and memory measurements |

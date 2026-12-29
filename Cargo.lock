@@ -258,7 +258,7 @@ checksum = "ac07cdecf99051d9a5238b80f35af32cdeba5b336e55d957b318b50137e18da5"
 name = "benchmarks"
 version = "0.1.0"
 dependencies = [
- "download-core",
+ "dame-core",
  "tempfile",
  "tokio",
 ]
@@ -521,6 +521,44 @@ dependencies = [
 ]
 
 [[package]]
+name = "dame"
+version = "0.1.0"
+dependencies = [
+ "clap",
+ "dame-core",
+ "dirs",
+ "sha2 0.11.3",
+ "tempfile",
+ "test-server",
+ "tokio",
+ "tracing-subscriber",
+]
+
+[[package]]
+name = "dame-core"
+version = "0.1.0"
+dependencies = [
+ "bytes",
+ "fs4",
+ "httpdate",
+ "keyring",
+ "percent-encoding",
+ "reqwest",
+ "rusqlite",
+ "rustls",
+ "same-file",
+ "serde",
+ "serde_json",
+ "sha2 0.11.3",
+ "tempfile",
+ "test-server",
+ "thiserror",
+ "tokio",
+ "tracing",
+ "uuid",
+]
+
+[[package]]
 name = "dbus"
 version = "0.9.12"
 source = "registry+https://github.com/rust-lang/crates.io-index"
@@ -602,44 +640,6 @@ dependencies = [
  "proc-macro2",
  "quote",
  "syn 3.0.12",
-]
-
-[[package]]
-name = "dm-cli"
-version = "0.1.0"
-dependencies = [
- "clap",
- "dirs",
- "download-core",
- "sha2 0.11.3",
- "tempfile",
- "test-server",
- "tokio",
- "tracing-subscriber",
-]
-
-[[package]]
-name = "download-core"
-version = "0.1.0"
-dependencies = [
- "bytes",
- "fs4",
- "httpdate",
- "keyring",
- "percent-encoding",
- "reqwest",
- "rusqlite",
- "rustls",
- "same-file",
- "serde",
- "serde_json",
- "sha2 0.11.3",
- "tempfile",
- "test-server",
- "thiserror",
- "tokio",
- "tracing",
- "uuid",
 ]
 
 [[package]]

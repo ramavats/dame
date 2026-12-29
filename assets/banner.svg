@@ -1,8 +1,8 @@
-<svg xmlns="http://www.w3.org/2000/svg" width="1200" height="320" viewBox="0 0 1200 320" role="img" aria-label="dm, a download manager that never corrupts your files">
+<svg xmlns="http://www.w3.org/2000/svg" width="1200" height="320" viewBox="0 0 1200 320" role="img" aria-label="Dame: Spanish for give me. A download manager that picks up where it left off.">
   <rect width="1200" height="320" rx="16" fill="#12181f"/>
-  <text x="72" y="142" font-family="ui-monospace,SFMono-Regular,Menlo,Consolas,monospace" font-size="96" font-weight="700" fill="#f4f1ea">dm</text>
-  <text x="212" y="112" font-family="system-ui,-apple-system,Segoe UI,Helvetica,Arial,sans-serif" font-size="32" font-weight="600" fill="#f4f1ea">Downloads that survive anything.</text>
-  <text x="212" y="148" font-family="system-ui,-apple-system,Segoe UI,Helvetica,Arial,sans-serif" font-size="21" fill="#97a3b0">Dropped connections, crashes, full disks, files that change halfway.</text>
+  <text x="72" y="142" font-family="ui-monospace,SFMono-Regular,Menlo,Consolas,monospace" font-size="96" font-weight="700" fill="#f4f1ea">dame</text>
+  <text x="340" y="112" font-family="system-ui,-apple-system,Segoe UI,Helvetica,Arial,sans-serif" font-size="32" font-weight="600" fill="#f4f1ea">Spanish for “give me”.</text>
+  <text x="340" y="148" font-family="system-ui,-apple-system,Segoe UI,Helvetica,Arial,sans-serif" font-size="21" fill="#97a3b0">Picks up where it left off after crashes and dropped connections.</text>
   <g>
     <rect x="72" y="208" width="1056" height="28" rx="6" fill="#222c37"/>
     <rect x="72" y="208" width="232" height="28" rx="6" fill="#f2a541"/>

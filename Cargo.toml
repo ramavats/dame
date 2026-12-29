@@ -1,13 +1,13 @@
 [workspace]
 resolver = "3"
-members = ["crates/download-core", "crates/test-server", "apps/cli", "benchmarks"]
+members = ["crates/dame-core", "crates/test-server", "apps/cli", "benchmarks"]
 
 [workspace.package]
 version = "0.1.0"
 edition = "2024"
 rust-version = "1.90"
 publish = false
-repository = "https://github.com/ramavats/download-manager"
+repository = "https://github.com/ramavats/dame"
 
 [workspace.lints.rust]
 unsafe_code = "forbid"

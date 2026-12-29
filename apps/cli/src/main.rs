@@ -4,7 +4,7 @@ use std::process::ExitCode;
 use std::time::{Duration, Instant};
 
 use clap::{Parser, Subcommand};
-use download_core::{
+use dame_core::{
     Control, Download, Engine, EngineConfig, Handle, NewDownload, OsSecretStore, Priority,
     Progress, Status, View, redact,
 };
@@ -180,7 +180,7 @@ fn main() -> ExitCode {
         .with_writer(std::io::stderr)
         .with_max_level(level)
         .init();
-    let result = download_core::runtime()
+    let result = dame_core::runtime()
         .map_err(AnyError::from)
         .and_then(|runtime| runtime.block_on(run(cli)));
     match result {
@@ -195,7 +195,7 @@ fn main() -> ExitCode {
 async fn run(cli: Cli) -> Result<ExitCode, AnyError> {
     let data_dir = cli
         .data_dir
-        .or_else(|| Some(dirs::data_local_dir()?.join("download-manager")))
+        .or_else(|| Some(dirs::data_local_dir()?.join("dame")))
         .ok_or("cannot find a data folder; pass --data-dir")?;
     let open_with = |config| Engine::open(&data_dir, config, OsSecretStore::default());
     let open = || open_with(EngineConfig::default());
@@ -360,7 +360,7 @@ async fn add(engine: &Engine, new: Vec<NewDownload>) -> Result<Vec<Download>, An
 fn view(data_dir: &Path, id: &str) -> Result<Download, AnyError> {
     match View::open(data_dir)? {
         Some(v) => Ok(v.find(id)?),
-        None => Err(download_core::Error::NotFound(id.into()).into()),
+        None => Err(dame_core::Error::NotFound(id.into()).into()),
     }
 }
 
@@ -412,7 +412,7 @@ fn saved(d: &Download) -> String {
 
 /// Run many downloads, printing each as it ends. Ctrl-C leaves the rest in the queue.
 async fn transfer_all(
-    started: Vec<(Download, download_core::Result<Handle>)>,
+    started: Vec<(Download, dame_core::Result<Handle>)>,
     signal: &mut StopSignal,
 ) -> Result<ExitCode, AnyError> {
     let total = started.len();
@@ -505,7 +505,7 @@ async fn transfer_all(
 }
 
 /// Show progress until the download ends, turning Ctrl-C into a pause.
-async fn watch(handle: &mut Handle, signal: &mut StopSignal) -> download_core::Result<Download> {
+async fn watch(handle: &mut Handle, signal: &mut StopSignal) -> dame_core::Result<Download> {
     let progress = handle.progress();
     let tty = std::io::stderr().is_terminal();
     let mut tick = tokio::time::interval(Duration::from_millis(250));

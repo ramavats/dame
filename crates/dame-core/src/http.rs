@@ -21,7 +21,7 @@ pub(crate) fn client(
     let builder = Client::builder();
     let builder = if http1 { builder.http1_only() } else { builder };
     Ok(builder
-        .user_agent(concat!("download-manager/", env!("CARGO_PKG_VERSION")))
+        .user_agent(concat!("dame/", env!("CARGO_PKG_VERSION")))
         // Followed by hand in `get`, so custom headers never reach another origin.
         .redirect(reqwest::redirect::Policy::none())
         .connect_timeout(connect_timeout)

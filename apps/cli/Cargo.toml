@@ -1,11 +1,11 @@
 [package]
-name = "dm-cli"
+name = "dame"
 version.workspace = true
 edition.workspace = true
 rust-version.workspace = true
 publish.workspace = true
 repository.workspace = true
-description = "Command-line download manager"
+description = "Command-line download manager with safe resume"
 
 [lints]
 workspace = true
@@ -13,7 +13,7 @@ workspace = true
 [dependencies]
 clap = { version = "4.6.10", features = ["derive", "env"] }
 dirs = "7.0.0"
-download-core = { version = "0.1.0", path = "../../crates/download-core" }
+dame-core = { version = "0.1.0", path = "../../crates/dame-core" }
 tokio = { version = "1.55.1", features = ["rt-multi-thread", "macros", "signal", "time"] }
 tracing-subscriber = "0.3.24"
 

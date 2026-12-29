@@ -11,7 +11,7 @@ use std::path::Path;
 use std::process::{Child, Command, ExitCode, Stdio};
 use std::time::{Duration, Instant};
 
-use download_core::{Engine, EngineConfig, MemorySecretStore, NewDownload, Status};
+use dame_core::{Engine, EngineConfig, MemorySecretStore, NewDownload, Status};
 
 type Result<T> = std::result::Result<T, Box<dyn Error>>;
 
@@ -180,7 +180,7 @@ fn cpu_seconds() -> Option<f64> {
 }
 
 fn idle(dir: &Path) -> Result<()> {
-    download_core::runtime()?.block_on(async {
+    dame_core::runtime()?.block_on(async {
         let engine = Engine::open(dir, EngineConfig::default(), MemorySecretStore::default())?;
         let start = Instant::now();
         tokio::time::sleep(Duration::from_secs(2)).await;
@@ -196,7 +196,7 @@ fn engine(dir: &Path, segments: &str, urls: &[&str]) -> Result<()> {
         max_per_host: EngineConfig::default().max_active,
         ..Default::default()
     };
-    download_core::runtime()?.block_on(async {
+    dame_core::runtime()?.block_on(async {
         let engine = Engine::open(&dir.join("state"), config, MemorySecretStore::default())?;
         let start = Instant::now();
         for url in urls {

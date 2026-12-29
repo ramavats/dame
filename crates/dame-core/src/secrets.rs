@@ -39,7 +39,7 @@ pub struct OsSecretStore {
 
 impl OsSecretStore {
     fn entry(id: &str) -> keyring::Result<keyring::Entry> {
-        keyring::Entry::new("download-manager", id)
+        keyring::Entry::new("dame", id)
     }
 }
 

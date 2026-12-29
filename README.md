@@ -5,7 +5,7 @@
 <p align="center">
   <a href="https://github.com/ramavats/dame/actions/workflows/ci.yml"><img src="https://github.com/ramavats/dame/actions/workflows/ci.yml/badge.svg?branch=main" alt="CI status"></a>
   <img src="https://img.shields.io/badge/Rust-1.90%2B-f2a541?logo=rust&logoColor=white" alt="Rust 1.90 or newer">
-  <img src="https://img.shields.io/badge/tested%20on-Linux-4fb3a5" alt="Tested on Linux">
+  <img src="https://img.shields.io/badge/tested%20on-Linux%20%7C%20Windows%20%7C%20macOS-4fb3a5" alt="Tested on Linux, Windows and macOS">
   <img src="https://img.shields.io/badge/unsafe%20code-forbidden-6c9be0" alt="Unsafe code is forbidden">
   <a href="LICENSE"><img src="https://img.shields.io/badge/license-MIT-97a3b0" alt="MIT license"></a>
   <img src="https://img.shields.io/badge/telemetry-none-d9737a" alt="No telemetry">
@@ -135,7 +135,7 @@ More connections help when the server limits each one. They don't help when your
 
 ## Status
 
-The engine and command line work and are tested **on Linux**. The code is written for Windows and macOS too, but has not been tested there yet. Neither has saving headers in a real credential store.
+The engine and command line work, and every change is tested on **Linux, Windows and macOS**. Most hands-on use so far has been on Linux. Two things have no automatic test yet: Ctrl-C on Windows, and saving headers in a real credential store.
 
 Known limits:
 

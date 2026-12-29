@@ -15,18 +15,9 @@ fn data(seed: u8) -> Vec<u8> {
         .collect()
 }
 
-/// SHA-256 from an independent tool, so the engine is not checked against itself.
-fn sha(bytes: &[u8]) -> String {
-    use std::io::Write;
-    let mut child = std::process::Command::new("sha256sum")
-        .stdin(std::process::Stdio::piped())
-        .stdout(std::process::Stdio::piped())
-        .spawn()
-        .unwrap();
-    child.stdin.take().unwrap().write_all(bytes).unwrap();
-    let out = child.wait_with_output().unwrap().stdout;
-    String::from_utf8(out[..64].to_vec()).unwrap()
-}
+/// SHA-256 of `data(0)`, computed with another tool so that the engine is not
+/// checked against itself.
+const SHA: &str = "720875c71138e974da5bb2d9013c11784bb46523debb9f5b5c13364e223bef3c";
 
 struct Env {
     state: TempDir,
@@ -124,7 +115,7 @@ async fn downloads_a_file_and_checks_its_checksum() {
     let env = Env::new();
     let engine = env.engine();
     let mut new = env.new_download(server.url("/a%20file.bin?token=s3cret"));
-    new.sha256 = Some(sha(&data(0)).to_uppercase());
+    new.sha256 = Some(SHA.to_uppercase());
     let d = engine.add(new).await.unwrap();
     let d = run(&engine, &d.id).await.unwrap();
     assert_content(&d, &data(0));
@@ -147,7 +138,7 @@ async fn checksum_mismatch_never_completes_and_retry_fetches_again() {
     let env = Env::new();
     let engine = env.engine();
     let mut new = env.new_download(server.url("/f.bin"));
-    new.sha256 = Some(sha(&data(0)));
+    new.sha256 = Some(SHA.into());
     let d = engine.add(new).await.unwrap();
     assert!(matches!(
         run(&engine, &d.id).await,
@@ -468,6 +459,8 @@ async fn custom_headers_do_not_cross_origins_or_reach_the_database() {
         (None, None)
     );
 
+    // Windows does not let anyone read the files while the engine has them locked.
+    drop(engine);
     for f in std::fs::read_dir(env.state.path()).unwrap() {
         let bytes = std::fs::read(f.unwrap().path()).unwrap();
         let text = String::from_utf8_lossy(&bytes);
@@ -789,7 +782,7 @@ async fn large_files_use_several_connections() {
     let env = Env::new();
     let engine = segmented(&env);
     let mut new = env.new_download(server.url("/f"));
-    new.sha256 = Some(sha(&data(0)));
+    new.sha256 = Some(SHA.into());
     let d = engine.add(new).await.unwrap();
     let d = run(&engine, &d.id).await.unwrap();
     assert_content(&d, &data(0));

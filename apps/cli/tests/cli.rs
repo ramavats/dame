@@ -1,4 +1,3 @@
-#![cfg(unix)]
 //! Runs the real binary, including killing it mid-download.
 
 use std::process::{Command, Output, Stdio};
@@ -80,6 +79,8 @@ async fn sigkill_then_resume() {
     assert_eq!(std::fs::read_dir(dest.path()).unwrap().count(), 1);
 }
 
+// Windows has no way to send Ctrl-C to just one process.
+#[cfg(unix)]
 #[tokio::test(flavor = "multi_thread")]
 async fn ctrl_c_pauses() {
     let server = slow_then_fast().await;
@@ -101,6 +102,8 @@ async fn ctrl_c_pauses() {
     assert!(std::fs::read(dest.path().join("f.bin")).unwrap() == data());
 }
 
+// Elsewhere this would use the real credential store.
+#[cfg(target_os = "linux")]
 #[tokio::test(flavor = "multi_thread")]
 async fn headers_work_without_a_credential_store() {
     let server = TestServer::start(|req, _| match req.header("x-key") {
@@ -123,6 +126,8 @@ async fn headers_work_without_a_credential_store() {
     );
 }
 
+// Windows has no way to send Ctrl-C to just one process.
+#[cfg(unix)]
 #[tokio::test(flavor = "multi_thread")]
 async fn queue_survives_ctrl_c_and_reports_failures() {
     let server = TestServer::start(|req, i| match req.path.as_str() {

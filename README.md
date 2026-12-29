@@ -3,9 +3,11 @@
 </p>
 
 <p align="center">
+  <a href="https://github.com/ramavats/dame/actions/workflows/ci.yml"><img src="https://github.com/ramavats/dame/actions/workflows/ci.yml/badge.svg?branch=main" alt="CI status"></a>
   <img src="https://img.shields.io/badge/Rust-1.90%2B-f2a541?logo=rust&logoColor=white" alt="Rust 1.90 or newer">
   <img src="https://img.shields.io/badge/tested%20on-Linux-4fb3a5" alt="Tested on Linux">
   <img src="https://img.shields.io/badge/unsafe%20code-forbidden-6c9be0" alt="Unsafe code is forbidden">
+  <a href="LICENSE"><img src="https://img.shields.io/badge/license-MIT-97a3b0" alt="MIT license"></a>
   <img src="https://img.shields.io/badge/telemetry-none-d9737a" alt="No telemetry">
 </p>
 
@@ -159,3 +161,7 @@ cargo run --release -p benchmarks    # about 20 seconds
 | `benchmarks` | Speed and memory measurements |
 
 Found a server that `dm` handles badly? Please open an issue with the output of `dm -vv get <url>`. Remove any private URLs or tokens first.
+
+## License
+
+[MIT](LICENSE) © Rama Jha

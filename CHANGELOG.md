@@ -1,12 +1,27 @@
 # Changelog
 
-## Unreleased
+## 0.2.0
+
+Downloads can now run in the background, so you can close the terminal.
 
 - **Downloads can run in the background.** `dm add` starts right away and continues after you close the terminal. Use `--paused` for the old behaviour of only remembering it.
 - `dm list` shows live progress, speed, and why a download failed.
 - New commands: `dm pause`, `dm status` and `dm stop`. `dm cancel` now works on running downloads.
 - `dm resume --background` continues without waiting.
 - Several `dm` commands can download at the same time.
+
+Downloads saved by 0.1.0 carry over. If the computer restarts, `dm run` continues what was in progress.
+
+### Which file to download
+
+| System | File |
+|---|---|
+| Windows (x64) | `dm-windows-x64.zip` |
+| macOS (Apple silicon) | `dm-macos-arm64.tar.gz` |
+| macOS (Intel) | `dm-macos-x64.tar.gz` |
+| Linux (x64; Ubuntu 22.04, Debian 12 or newer) | `dm-linux-x64.tar.gz` |
+
+The programs are not signed yet, so Windows and macOS may warn you the first time. The [README](https://github.com/ramavats/dame#install) explains what to do.
 
 ## 0.1.0
 

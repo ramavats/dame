@@ -1,6 +1,8 @@
 //! Runs the real binary, including killing it mid-download.
 
 use std::process::{Child, Command, Output, Stdio};
+use std::sync::Arc;
+use std::sync::atomic::{AtomicBool, Ordering::SeqCst};
 use std::time::{Duration, Instant};
 
 use dame_core::View;
@@ -115,7 +117,14 @@ async fn sigkill_then_resume() {
 
 #[tokio::test(flavor = "multi_thread")]
 async fn ctrl_c_pauses() {
-    let server = slow_then_fast().await;
+    // Hangs partway until Ctrl-C has worked, however long that takes to arrive.
+    let paused = Arc::new(AtomicBool::new(false));
+    let go = paused.clone();
+    let server = TestServer::start(move |req, _| Reply {
+        stall_after: (!go.load(SeqCst)).then_some(100_000),
+        ..Reply::file(req, &data(), "\"v1\"")
+    })
+    .await;
     let (state, dest) = (TempDir::new().unwrap(), TempDir::new().unwrap());
     let dir = dest.path().to_str().unwrap();
     let child = dm(&state, &["get", &server.url("/f.bin"), "-d", dir])
@@ -126,6 +135,7 @@ async fn ctrl_c_pauses() {
     let out = child.wait_with_output().unwrap();
     assert_eq!(out.status.code(), Some(130), "{}", text(&out));
     assert!(text(&out).contains("dm resume"));
+    paused.store(true, SeqCst);
     let id = listing(&state)[..8].to_string();
     assert!(dm(&state, &["resume", &id]).status().unwrap().success());
     assert!(std::fs::read(dest.path().join("f.bin")).unwrap() == data());
@@ -217,10 +227,12 @@ async fn headers_work_without_a_credential_store() {
 
 #[tokio::test(flavor = "multi_thread")]
 async fn queue_survives_ctrl_c_and_reports_failures() {
-    let server = TestServer::start(|req, i| match req.path.as_str() {
+    let stopped = Arc::new(AtomicBool::new(false));
+    let go = stopped.clone();
+    let server = TestServer::start(move |req, _| match req.path.as_str() {
         "/missing" => Reply::new(404, ""),
         _ => Reply {
-            stall_after: (i < 2).then_some(100_000),
+            stall_after: (!go.load(SeqCst)).then_some(100_000),
             ..Reply::file(req, &data(), "\"v\"")
         },
     })
@@ -238,6 +250,7 @@ async fn queue_survives_ctrl_c_and_reports_failures() {
     press_ctrl_c(&child);
     let out = child.wait_with_output().unwrap();
     assert_eq!(out.status.code(), Some(130), "{}", text(&out));
+    stopped.store(true, SeqCst);
     assert_eq!(listing(&state).matches("queued").count(), 3);
 
     let missing = server.url("/missing");
@@ -261,13 +274,12 @@ async fn sigkill_with_several_connections() {
     // Large enough to be split with the default settings.
     let big: Vec<u8> = data().repeat(10);
     let body = big.clone();
-    let killed = std::sync::Arc::new(std::sync::atomic::AtomicBool::new(false));
+    let killed = Arc::new(AtomicBool::new(false));
     let fast = killed.clone();
     let server = TestServer::start(move |req, _| Reply {
         // Before the kill, every connection hangs partway through its piece.
-        stall_after: (!fast.load(std::sync::atomic::Ordering::SeqCst)).then_some(3_000_000),
-        delay: (!fast.load(std::sync::atomic::Ordering::SeqCst))
-            .then_some(Duration::from_millis(12)),
+        stall_after: (!fast.load(SeqCst)).then_some(3_000_000),
+        delay: (!fast.load(SeqCst)).then_some(Duration::from_millis(12)),
         ..Reply::file(req, &body, "\"v\"")
     })
     .await;
@@ -282,7 +294,7 @@ async fn sigkill_with_several_connections() {
     });
     child.kill().unwrap();
     child.wait().unwrap();
-    killed.store(true, std::sync::atomic::Ordering::SeqCst);
+    killed.store(true, SeqCst);
     assert!(server.requests().len() >= 4);
 
     let out = dm(&state, &["run"]).output().unwrap();

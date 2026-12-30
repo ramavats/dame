@@ -2,6 +2,7 @@ use std::path::PathBuf;
 
 use serde::{Deserialize, Serialize};
 
+use crate::Kind;
 use crate::segments::Ranges;
 
 #[derive(Debug, Clone, Copy, PartialEq, Eq, Serialize, Deserialize)]
@@ -118,6 +119,8 @@ pub struct Download {
     pub priority: Priority,
     /// Speed limit for this download alone, in bytes per second.
     pub rate_limit: Option<u64>,
+    /// Chosen by the user. Otherwise the file name decides; see `kind`.
+    pub chosen_kind: Option<Kind>,
     pub created_at: i64,
     pub updated_at: i64,
 }
@@ -131,6 +134,10 @@ impl Download {
     /// The bytes that are safely on disk: sorted, end-exclusive.
     pub fn ranges(&self) -> &[(u64, u64)] {
         self.ranges.as_slice()
+    }
+
+    pub fn kind(&self) -> Kind {
+        self.chosen_kind.unwrap_or_else(|| Kind::of(&self.filename))
     }
 
     /// Forget everything that is known about the file, including the partial data.

@@ -1,11 +1,11 @@
 use std::io::{IsTerminal, Write};
 use std::path::{Path, PathBuf};
 use std::process::ExitCode;
-use std::time::{Duration, Instant};
+use std::time::Duration;
 
 use clap::{Parser, Subcommand};
-use dame_core::{Engine, EngineConfig, NewDownload, OsSecretStore, Priority, Status, View, redact};
-use dame_worker::{Client, Item, LOG_FILE, Link, Reply, Request, Settings};
+use dame_core::{NewDownload, Priority, Status, View, redact};
+use dame_worker::{Client, Item, Link, Reply, Request, Settings, StopSignal, open_engine};
 
 use tracing_subscriber::filter::LevelFilter;
 
@@ -250,7 +250,7 @@ fn main() -> ExitCode {
 async fn run(cli: Cli) -> Result<ExitCode, AnyError> {
     let data_dir = cli
         .data_dir
-        .or_else(|| Some(dirs::data_local_dir()?.join("dame")))
+        .or_else(dame_worker::default_data_dir)
         .ok_or("cannot find a data folder; pass --data-dir")?;
     // The worker runs in another folder, so it needs the full path.
     let data_dir = std::path::absolute(data_dir)?;
@@ -454,7 +454,10 @@ async fn run(cli: Cli) -> Result<ExitCode, AnyError> {
         }
         Command::Worker { idle } => {
             let idle = Duration::try_from_secs_f64(idle)?;
-            Ok(run_worker(&data_dir, idle).await)
+            Ok(match dame_worker::run(&data_dir, idle).await {
+                true => ExitCode::SUCCESS,
+                false => ExitCode::FAILURE,
+            })
         }
         Command::Show { id } => {
             let mut connections = Vec::new();
@@ -507,56 +510,6 @@ async fn run(cli: Cli) -> Result<ExitCode, AnyError> {
                 println!("Partial data kept at {}", i.part_path.display());
             }
             Ok(ExitCode::SUCCESS)
-        }
-    }
-}
-
-fn open_engine(data_dir: &Path) -> dame_core::Result<Engine> {
-    Engine::open(data_dir, EngineConfig::default(), OsSecretStore::default())
-}
-
-/// The background process. Nobody sees its output, so problems go to a file.
-async fn run_worker(data_dir: &Path, idle: Duration) -> ExitCode {
-    dame_worker::detach();
-    // Opened first: a second worker must not touch the log of the one that is running.
-    let start = Instant::now();
-    let engine = loop {
-        match open_engine(data_dir) {
-            Err(dame_core::Error::AlreadyRunning(_)) => {
-                // Either another worker was faster, or an old one is still ending.
-                if matches!(Client::connect(data_dir).await, Ok(Some(_))) {
-                    return ExitCode::SUCCESS;
-                }
-                if start.elapsed() > Duration::from_secs(10) {
-                    return ExitCode::FAILURE;
-                }
-            }
-            other => break other,
-        }
-    };
-    if let Ok(log) = std::fs::File::create(data_dir.join(LOG_FILE)) {
-        tracing_subscriber::fmt()
-            .with_writer(std::sync::Mutex::new(log))
-            .with_ansi(false)
-            .with_max_level(LevelFilter::INFO)
-            .init();
-    }
-    let result = async {
-        let mut signal = StopSignal::install()?;
-        dame_worker::serve(
-            data_dir,
-            engine?,
-            idle,
-            async move { signal.received().await },
-        )
-        .await?;
-        Ok::<_, AnyError>(())
-    };
-    match result.await {
-        Ok(()) => ExitCode::SUCCESS,
-        Err(error) => {
-            tracing::error!("{error}");
-            ExitCode::FAILURE
         }
     }
 }
@@ -852,47 +805,6 @@ fn draw(i: &Item) {
         size(i.speed)
     );
     let _ = std::io::stderr().flush();
-}
-
-/// Ctrl-C, or SIGTERM on Unix.
-///
-/// Created before any work starts. From then on a signal is remembered until
-/// `received` is called, instead of killing the process or getting lost.
-struct StopSignal {
-    #[cfg(unix)]
-    interrupt: tokio::signal::unix::Signal,
-    #[cfg(unix)]
-    terminate: tokio::signal::unix::Signal,
-    #[cfg(windows)]
-    interrupt: tokio::signal::windows::CtrlC,
-}
-
-impl StopSignal {
-    #[cfg(unix)]
-    fn install() -> std::io::Result<Self> {
-        use tokio::signal::unix::{SignalKind, signal};
-        Ok(StopSignal {
-            interrupt: signal(SignalKind::interrupt())?,
-            terminate: signal(SignalKind::terminate())?,
-        })
-    }
-
-    #[cfg(windows)]
-    fn install() -> std::io::Result<Self> {
-        Ok(StopSignal {
-            interrupt: tokio::signal::windows::ctrl_c()?,
-        })
-    }
-
-    async fn received(&mut self) {
-        #[cfg(unix)]
-        tokio::select! {
-            _ = self.interrupt.recv() => {}
-            _ = self.terminate.recv() => {}
-        }
-        #[cfg(windows)]
-        self.interrupt.recv().await;
-    }
 }
 
 fn limit_text(rate: Option<u64>) -> String {

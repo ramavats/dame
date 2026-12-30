@@ -173,6 +173,10 @@ impl Worker {
                 let d = engine.set_rate_limit(&id, rate)?;
                 Reply::Item(self.find(&d.id)?)
             }
+            Request::SetKind { id, kind } => {
+                let d = engine.set_kind(&id, kind)?;
+                Reply::Item(self.find(&d.id)?)
+            }
             Request::Configure(settings) => {
                 self.configure(settings);
                 Reply::Done

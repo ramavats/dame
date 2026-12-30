@@ -527,7 +527,6 @@ dependencies = [
  "clap",
  "dame-core",
  "dame-worker",
- "dirs",
  "sha2 0.11.3",
  "tempfile",
  "test-server",
@@ -565,6 +564,7 @@ name = "dame-worker"
 version = "0.2.0"
 dependencies = [
  "dame-core",
+ "dirs",
  "rustix",
  "serde",
  "serde_json",
@@ -573,6 +573,7 @@ dependencies = [
  "thiserror",
  "tokio",
  "tracing",
+ "tracing-subscriber",
  "uuid",
  "winsafe",
 ]

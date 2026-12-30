@@ -19,8 +19,8 @@ use crate::store::{Store, now};
 use crate::transfer::{self, Fetch, MEMORY_BUDGET, Opened, Split};
 use crate::writer::{self, Checkpoints};
 use crate::{
-    Download, Error, NewDownload, Persistence, Priority, Progress, Result, SecretStore, Status,
-    filename,
+    Download, Error, Kind, NewDownload, Persistence, Priority, Progress, Result, SecretStore,
+    Status, filename,
 };
 
 const DB_FILE: &str = "downloads.db";
@@ -326,6 +326,7 @@ impl Engine {
             error: None,
             priority: new.priority,
             rate_limit: None,
+            chosen_kind: None,
             created_at: time,
             updated_at: time,
         };
@@ -361,6 +362,13 @@ impl Engine {
         self.0.gate.set_priority(&d.id, priority);
         d.priority = priority;
         Ok(d)
+    }
+
+    /// File it under another type than its name suggests. `None` goes back to that.
+    pub fn set_kind(&self, id: &str, kind: Option<Kind>) -> Result<Download> {
+        let id = self.0.store.find(id)?.id;
+        self.0.store.set_kind(&id, kind)?;
+        self.0.store.find(&id)
     }
 
     pub fn config(&self) -> EngineConfig {

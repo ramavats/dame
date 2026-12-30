@@ -6,6 +6,7 @@
 //! nothing is left to do.
 
 mod client;
+mod process;
 mod protocol;
 mod server;
 mod spawn;
@@ -13,9 +14,9 @@ mod transport;
 mod worker;
 
 pub use client::{Client, Link};
+pub use process::{StopSignal, default_data_dir, open_engine, run};
 pub use protocol::{About, Connection, Details, Item, Reply, Request, Settings};
 pub use server::serve;
-pub use spawn::detach;
 pub use worker::Worker;
 
 /// Where the worker writes its messages, inside the data directory.

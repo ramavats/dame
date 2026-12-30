@@ -264,6 +264,7 @@ mod tests {
             error: None,
             priority: Default::default(),
             rate_limit: None,
+            chosen_kind: None,
             created_at: 0,
             updated_at: 0,
         };

@@ -1,4 +1,5 @@
-//! Starts the worker so that it outlives the terminal it was started from.
+//! Starts the worker so that it outlives the terminal it was started from. The program
+//! must accept `--data-dir <folder> worker` and then call `run`.
 
 use std::io::Result;
 use std::path::Path;
@@ -10,7 +11,7 @@ pub(crate) use windows::*;
 
 /// Called by the worker itself: leave the terminal, so that closing it or pressing
 /// Ctrl-C there has no effect. On Windows it already starts without one.
-pub fn detach() {
+pub(crate) fn detach() {
     #[cfg(unix)]
     if let Err(error) = rustix::process::setsid() {
         tracing::debug!(%error, "could not leave the terminal session");

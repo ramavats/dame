@@ -5,7 +5,7 @@ use std::time::{Duration, SystemTime, UNIX_EPOCH};
 use rusqlite::{Connection, OpenFlags, Row, params};
 
 use crate::segments::Ranges;
-use crate::{Download, Error, Priority, Result, Status};
+use crate::{Download, Error, Kind, Priority, Result, Status};
 
 /// Each entry upgrades the schema by one version. Never edit a released entry.
 const MIGRATIONS: &[&str] = &[
@@ -38,6 +38,7 @@ const MIGRATIONS: &[&str] = &[
      UPDATE downloads SET ranges = '0-' || committed_len WHERE committed_len > 0;",
     "ALTER TABLE downloads ADD COLUMN rate_limit INTEGER;",
     "ALTER TABLE downloads ADD COLUMN relinked INTEGER NOT NULL DEFAULT 0;",
+    "ALTER TABLE downloads ADD COLUMN kind TEXT;",
 ];
 
 pub(crate) struct Store(Mutex<Connection>);
@@ -76,7 +77,7 @@ impl Store {
         self.0.lock().unwrap_or_else(|e| e.into_inner())
     }
 
-    /// Insert a record, or update one. Priority, position and speed limit only change through
+    /// Insert a record, or update one. Priority, position, speed limit and file type only change through
     /// their own methods, because running downloads save from an older copy.
     pub fn save(&self, d: &Download) -> Result<()> {
         let dir = d
@@ -143,6 +144,14 @@ impl Store {
         self.conn().execute(
             "UPDATE downloads SET rate_limit = ?2 WHERE id = ?1",
             params![id, rate.map(|r| i64::try_from(r).unwrap_or(i64::MAX))],
+        )?;
+        Ok(())
+    }
+
+    pub fn set_kind(&self, id: &str, kind: Option<Kind>) -> Result<()> {
+        self.conn().execute(
+            "UPDATE downloads SET kind = ?2 WHERE id = ?1",
+            params![id, kind.map(Kind::as_str)],
         )?;
         Ok(())
     }
@@ -238,6 +247,9 @@ fn from_row(r: &Row<'_>) -> rusqlite::Result<Download> {
         error: r.get("error")?,
         priority: Priority::from_i64(r.get("priority")?),
         rate_limit: r.get::<_, Option<i64>>("rate_limit")?.map(|v| v as u64),
+        chosen_kind: r
+            .get::<_, Option<String>>("kind")?
+            .and_then(|k| Kind::parse(&k)),
         created_at: r.get("created_at")?,
         updated_at: r.get("updated_at")?,
     })

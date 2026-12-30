@@ -15,6 +15,33 @@ pub enum Kind {
 }
 
 impl Kind {
+    pub const ALL: [Kind; 7] = [
+        Kind::Video,
+        Kind::Audio,
+        Kind::Image,
+        Kind::Document,
+        Kind::Archive,
+        Kind::Program,
+        Kind::Other,
+    ];
+
+    /// These names are stored; do not change them.
+    pub fn as_str(self) -> &'static str {
+        match self {
+            Kind::Video => "video",
+            Kind::Audio => "audio",
+            Kind::Image => "image",
+            Kind::Document => "document",
+            Kind::Archive => "archive",
+            Kind::Program => "program",
+            Kind::Other => "other",
+        }
+    }
+
+    pub(crate) fn parse(s: &str) -> Option<Kind> {
+        Kind::ALL.into_iter().find(|k| k.as_str() == s)
+    }
+
     pub fn of(filename: &str) -> Kind {
         let Some((_, extension)) = filename.rsplit_once('.') else {
             return Kind::Other;

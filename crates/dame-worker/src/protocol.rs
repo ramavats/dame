@@ -58,6 +58,11 @@ pub enum Request {
         id: String,
         rate: Option<u64>,
     },
+    /// `None` lets the file name decide again.
+    SetKind {
+        id: String,
+        kind: Option<Kind>,
+    },
     Configure(Settings),
     /// Replies with the current settings, all of them filled in.
     Settings,
@@ -118,6 +123,7 @@ pub struct Item {
     pub part_path: PathBuf,
     pub filename: String,
     pub kind: Kind,
+    pub kind_chosen: bool,
     /// Milliseconds since 1970.
     pub added_at: i64,
     pub status: Status,
@@ -162,13 +168,14 @@ impl From<Download> for Item {
     fn from(d: Download) -> Self {
         Item {
             path: d.path(),
+            kind: d.kind(),
+            kind_chosen: d.chosen_kind.is_some(),
             part_path: d.part_path(),
             running: false,
             speed: 0,
             retry_in: None,
             id: d.id,
             url: d.url,
-            kind: Kind::of(&d.filename),
             added_at: d.created_at,
             filename: d.filename,
             status: d.status,
@@ -190,7 +197,9 @@ impl Item {
         self.speed = speed;
         self.path.set_file_name(&p.filename);
         self.filename = p.filename.clone();
-        self.kind = Kind::of(&p.filename);
+        if !self.kind_chosen {
+            self.kind = Kind::of(&p.filename);
+        }
         self.status = p.status;
         self.downloaded = p.downloaded;
         self.total = p.total;

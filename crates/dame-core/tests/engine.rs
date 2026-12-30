@@ -1295,3 +1295,20 @@ async fn activity_shows_which_connection_fetched_what() {
     assert_eq!((pieces[0].0, pieces[pieces.len() - 1].1), (0, LEN as u64));
     assert!(pieces.windows(2).all(|w| w[0].1 == w[1].0), "{pieces:?}");
 }
+
+#[tokio::test]
+async fn a_chosen_file_type_is_remembered() {
+    let server = TestServer::start(|req, _| Reply::file(req, &data(0), "\"v\"")).await;
+    let env = Env::new();
+    let engine = env.engine();
+    let d = engine
+        .add(env.new_download(server.url("/film.iso")))
+        .await
+        .unwrap();
+    assert_eq!(d.kind(), Kind::Program);
+    engine.set_kind(&d.id, Some(Kind::Video)).unwrap();
+    // The download saves its record many times and must not undo the choice.
+    run(&engine, &d.id).await.unwrap();
+    assert_eq!(engine.find(&d.id).unwrap().kind(), Kind::Video);
+    assert_eq!(engine.set_kind(&d.id, None).unwrap().kind(), Kind::Program);
+}

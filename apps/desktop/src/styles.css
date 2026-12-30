@@ -1,0 +1,107 @@
+@import 'tailwindcss';
+
+:root,
+:root[data-theme='dark'] {
+  color-scheme: dark;
+  --bg: #181d23;
+  --side: #1c2229;
+  --bar: #20262d;
+  --pop: #242b33;
+  --ink: #eef1f3;
+  --soft: #a0aab4;
+  --edge: #303840;
+  --track: #343c45;
+  --hover: rgb(255 255 255 / 0.05);
+  --on: #2b343e;
+  --field: #14191e;
+  --bad: #f28f96;
+  --ok: #6cc7b9;
+  --focus: #8db4ee;
+  --earlier: #7f8d9b;
+}
+:root[data-theme='light'] {
+  color-scheme: light;
+  --bg: #ffffff;
+  --side: #f7f8f8;
+  --bar: #f0f2f2;
+  --pop: #ffffff;
+  --ink: #12181f;
+  --soft: #59636d;
+  --edge: #dadfe1;
+  --track: #e0e4e6;
+  --hover: rgb(18 24 31 / 0.045);
+  --on: #e6eaec;
+  --field: #ffffff;
+  --bad: #a8323c;
+  --ok: #1f7367;
+  --focus: #2f62b5;
+  --earlier: #8a96a3;
+}
+
+@theme inline {
+  --font-sans: 'Hanken Grotesk Variable', 'Segoe UI', system-ui, sans-serif;
+  --font-mono: 'JetBrains Mono', ui-monospace, 'Cascadia Mono', Consolas, Menlo, monospace;
+  --color-bg: var(--bg);
+  --color-side: var(--side);
+  --color-bar: var(--bar);
+  --color-pop: var(--pop);
+  --color-ink: var(--ink);
+  --color-soft: var(--soft);
+  --color-edge: var(--edge);
+  --color-track: var(--track);
+  --color-hover: var(--hover);
+  --color-on: var(--on);
+  --color-field: var(--field);
+  --color-bad: var(--bad);
+  --color-ok: var(--ok);
+  --color-focus: var(--focus);
+  --color-amber: #f2a541;
+}
+
+@layer base {
+  html,
+  body,
+  #root {
+    height: 100%;
+  }
+  body {
+    overflow: hidden;
+    background: var(--bg);
+    color: var(--ink);
+    font: 400 13px/1.4 var(--font-sans);
+    font-variant-numeric: tabular-nums;
+    user-select: none;
+    cursor: default;
+  }
+  * {
+    scrollbar-width: thin;
+    scrollbar-color: var(--track) transparent;
+  }
+  :focus-visible {
+    outline: 2px solid var(--focus);
+    outline-offset: -1px;
+  }
+}
+
+@layer components {
+  .btn,
+  .btn-line,
+  .btn-go {
+    @apply flex h-[30px] shrink-0 items-center gap-1.5 rounded-md px-2.5 whitespace-nowrap hover:bg-hover disabled:pointer-events-none disabled:opacity-40;
+  }
+  .btn-line {
+    @apply border border-edge;
+  }
+  .btn-go {
+    @apply bg-amber px-3 font-semibold text-[#12181f] hover:bg-[#f7b863];
+  }
+  .field {
+    @apply rounded-md border border-edge bg-field px-2.5 py-1.5 select-text;
+  }
+  select.field {
+    @apply h-8 py-0;
+  }
+  .label {
+    @apply flex flex-col gap-1 font-medium;
+  }
+}

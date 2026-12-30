@@ -61,3 +61,36 @@ jobs:
             target/release/dm
             target/release/dm.exe
           if-no-files-found: error
+
+  desktop:
+    name: Desktop app (${{ matrix.name }})
+    runs-on: ${{ matrix.os }}
+    timeout-minutes: 30
+    strategy:
+      fail-fast: false
+      matrix:
+        include:
+          - { name: Linux, os: ubuntu-latest }
+          - { name: Windows, os: windows-latest }
+          - { name: macOS, os: macos-latest }
+    steps:
+      - uses: actions/checkout@v7
+      - if: runner.os == 'Linux'
+        run: sudo apt-get update -q && sudo apt-get install -qy libwebkit2gtk-4.1-dev
+      - run: rustup toolchain install
+      - uses: Swatinem/rust-cache@v2
+      - uses: actions/setup-node@v7
+        with:
+          node-version: 22
+      - name: Test and build the page
+        working-directory: apps/desktop
+        run: |
+          npm ci
+          npm test
+          npm run build
+      - name: Lint
+        run: cargo clippy --locked -p dame-desktop --all-targets --features custom-protocol -- -D warnings
+      - name: Test
+        run: cargo test --locked -p dame-desktop --features custom-protocol
+      - name: Build
+        run: cargo build --locked --release -p dame-desktop --features custom-protocol

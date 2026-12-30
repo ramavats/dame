@@ -21,6 +21,10 @@ impl Ranges {
         self.0.is_empty()
     }
 
+    pub fn as_slice(&self) -> &[(u64, u64)] {
+        &self.0
+    }
+
     pub fn total(&self) -> u64 {
         self.0.iter().map(|r| r.1 - r.0).sum()
     }

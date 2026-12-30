@@ -1,13 +1,13 @@
 use std::path::PathBuf;
 
-use dame_core::{Download, NewDownload, Priority, Progress, Status};
+use dame_core::{Download, Kind, NewDownload, Priority, Progress, Status};
 use serde::de::DeserializeOwned;
 use serde::{Deserialize, Serialize};
 use tokio::io::{AsyncBufRead, AsyncBufReadExt, AsyncReadExt, AsyncWrite, AsyncWriteExt};
 
 /// Raise this when a message changes in a way that older programs would misread.
 /// `Hello` and `Stop` must keep working across versions.
-pub(crate) const VERSION: u32 = 1;
+pub(crate) const VERSION: u32 = 2;
 pub(crate) const MAX_REQUEST: u64 = 1024 * 1024;
 /// Lists can be long.
 pub(crate) const MAX_REPLY: u64 = 64 * 1024 * 1024;
@@ -36,6 +36,19 @@ pub enum Request {
         id: String,
         delete_partial: bool,
     },
+    /// Take completed or cancelled downloads off the list. Finished files stay.
+    /// Replies with what was removed, as it was.
+    Remove {
+        ids: Vec<String>,
+    },
+    /// Another link to the same file, for a download that is not running. Does not start
+    /// it. See `Engine::set_url` for what happens to the headers and the partial data.
+    SetUrl {
+        id: String,
+        url: String,
+        headers: Vec<(String, String)>,
+        start_over: bool,
+    },
     SetPriority {
         id: String,
         priority: Priority,
@@ -46,8 +59,14 @@ pub enum Request {
         rate: Option<u64>,
     },
     Configure(Settings),
+    /// Replies with the current settings, all of them filled in.
+    Settings,
     List,
     Find {
+        id: String,
+    },
+    /// One download with its pieces, connections and recent speed.
+    Inspect {
         id: String,
     },
     /// Reply when one of these stops running, or after `ms` at the latest.
@@ -66,7 +85,7 @@ pub struct Settings {
     pub max_per_host: Option<usize>,
     pub max_segments: Option<usize>,
     pub max_retries: Option<u32>,
-    /// Bytes per second for all downloads together.
+    /// Bytes per second for all downloads together. Zero means no limit.
     pub rate_limit: Option<u64>,
 }
 
@@ -77,6 +96,8 @@ pub enum Reply {
     About(About),
     Item(Item),
     Items(Vec<Item>),
+    Details(Details),
+    Settings(Settings),
     Done,
     Refused(String),
 }
@@ -96,6 +117,9 @@ pub struct Item {
     pub path: PathBuf,
     pub part_path: PathBuf,
     pub filename: String,
+    pub kind: Kind,
+    /// Milliseconds since 1970.
+    pub added_at: i64,
     pub status: Status,
     /// The engine is working on it, or it is waiting its turn.
     pub running: bool,
@@ -112,6 +136,28 @@ pub struct Item {
     pub retry_in: Option<u64>,
 }
 
+/// What a window shows about the download that is selected in it.
+#[derive(Debug, Clone, Serialize, Deserialize)]
+pub struct Details {
+    pub item: Item,
+    /// The bytes safely on disk, end-exclusive. Up to a few seconds behind; what the
+    /// connections have fetched since then is in their pieces.
+    pub ranges: Vec<(u64, u64)>,
+    /// Empty when it is not running.
+    pub connections: Vec<Connection>,
+    /// Bytes per second, twice a second for the last minute. The newest comes last.
+    pub speeds: Vec<u64>,
+}
+
+/// A connection's place in the list stays the same, so it can keep its colour.
+#[derive(Debug, Clone, Serialize, Deserialize)]
+pub struct Connection {
+    pub open: bool,
+    pub speed: u64,
+    /// What it has fetched since the transfer began, end-exclusive.
+    pub pieces: Vec<(u64, u64)>,
+}
+
 impl From<Download> for Item {
     fn from(d: Download) -> Self {
         Item {
@@ -122,6 +168,8 @@ impl From<Download> for Item {
             retry_in: None,
             id: d.id,
             url: d.url,
+            kind: Kind::of(&d.filename),
+            added_at: d.created_at,
             filename: d.filename,
             status: d.status,
             downloaded: d.committed_len,
@@ -142,6 +190,7 @@ impl Item {
         self.speed = speed;
         self.path.set_file_name(&p.filename);
         self.filename = p.filename.clone();
+        self.kind = Kind::of(&p.filename);
         self.status = p.status;
         self.downloaded = p.downloaded;
         self.total = p.total;

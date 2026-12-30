@@ -1,5 +1,15 @@
 # Changelog
 
+## Unreleased
+
+- **Expired links can be replaced.** `dm resume <id> --url <new link>` continues where the old link stopped. If the new link does not lead to the same file, the download fails and keeps what it has. `--start-over` drops the old data instead.
+- `dm remove` takes completed or cancelled downloads off the list. Finished files are not deleted.
+- `dm show` lists the current speed of each connection.
+- `--limit none` removes the total speed limit while downloads are running.
+- Fixed: a command could report "lost contact with the background worker" if the worker was just ending because it had nothing left to do.
+
+If something is still downloading when you update, run `dm stop` once and then `dm run`.
+
 ## 0.2.0
 
 Downloads can now run in the background, so you can close the terminal.

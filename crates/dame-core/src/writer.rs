@@ -60,6 +60,14 @@ pub(crate) fn open_part(d: &Download) -> Result<File> {
     Ok(file)
 }
 
+pub(crate) fn delete_part(d: &Download) -> Result<()> {
+    let part = d.part_path();
+    match std::fs::remove_file(&part) {
+        Err(e) if e.kind() != ErrorKind::NotFound => Err(Error::file(part)(e)),
+        _ => Ok(()),
+    }
+}
+
 /// Refuse to start what cannot fit. `needed` is what is still to be written.
 /// Other programs can use the space later, so writing can still fail.
 pub(crate) fn check_space(dir: &Path, needed: u64) -> Result<()> {
@@ -248,6 +256,7 @@ mod tests {
             ranges: Ranges::parse("0-4").unwrap(),
             validator: None,
             content_encoding: None,
+            relinked: false,
             sha256: None,
             has_secrets: false,
             finalizing: false,

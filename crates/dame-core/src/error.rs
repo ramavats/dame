@@ -30,6 +30,10 @@ pub enum Error {
     BadResponse(String),
     #[error("server would not continue the download: {0}")]
     RangeRefused(String),
+    #[error("the new link does not seem to lead to the same file ({0}); nothing was lost")]
+    OtherFile(String),
+    #[error("download {0} is not finished; cancel it first")]
+    NotFinished(String),
     #[error("redirect refused: {0}")]
     Redirect(String),
     #[error("network error: {0}")]

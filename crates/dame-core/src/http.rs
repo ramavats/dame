@@ -230,6 +230,19 @@ pub(crate) fn check_resume(
     }
 }
 
+/// After a changed link, silence is not enough: the reply itself must name the file
+/// version and size that are already on disk.
+pub(crate) fn proves_same(h: &HeaderMap, expected: Option<u64>, stored_validator: &str) -> bool {
+    let total = text(h, CONTENT_RANGE)
+        .and_then(parse_content_range)
+        .and_then(|r| r.2);
+    let name = match stored_validator.starts_with('"') {
+        true => ETAG,
+        false => LAST_MODIFIED,
+    };
+    expected.is_some() && total == expected && text(h, name) == Some(stored_validator)
+}
+
 fn check_partial(
     h: &HeaderMap,
     offset: u64,

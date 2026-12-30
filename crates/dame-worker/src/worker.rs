@@ -1,13 +1,16 @@
-use std::collections::HashMap;
+use std::collections::{HashMap, VecDeque};
 use std::sync::atomic::{AtomicBool, Ordering::SeqCst};
 use std::sync::{Arc, Mutex};
 use std::time::{Duration, Instant};
 
-use dame_core::{Control, Engine, Progress, Status};
+use dame_core::{Activity, Control, Engine, Progress, Status};
 use tokio::sync::watch;
 
-use crate::protocol::{About, Item, Reply, Request, Settings, VERSION};
+use crate::protocol::{About, Connection, Details, Item, Reply, Request, Settings, VERSION};
 use crate::{Error, Result};
+
+/// A minute of speeds, at two a second.
+const SPEEDS_KEPT: usize = 120;
 
 /// The engine plus everything it is currently working on. Carries out requests,
 /// whether they come from this process or another one. Cheap to clone.
@@ -31,6 +34,9 @@ struct Running {
     control: Control,
     progress: watch::Receiver<Progress>,
     speed: Speed,
+    speeds: VecDeque<u64>,
+    activity: Activity,
+    connections: Vec<Speed>,
 }
 
 struct Speed {
@@ -40,6 +46,14 @@ struct Speed {
 }
 
 impl Speed {
+    fn new(bytes: u64) -> Self {
+        Speed {
+            bytes,
+            at: Instant::now(),
+            rate: 0.0,
+        }
+    }
+
     fn update(&mut self, bytes: u64, now: Instant) {
         let passed = now.saturating_duration_since(self.at).as_secs_f64();
         // Pauses of the whole computer would show up as a nonsense rate.
@@ -137,6 +151,20 @@ impl Worker {
                 self.end(std::slice::from_ref(&id), Control::cancel).await;
                 Reply::Item(engine.cancel(&id, delete_partial).await?.into())
             }
+            Request::Remove { ids } => {
+                let _changing = self.0.changing.lock().await;
+                let removed = engine.remove(&ids).await?;
+                Reply::Items(removed.into_iter().map(Item::from).collect())
+            }
+            Request::SetUrl {
+                id,
+                url,
+                headers,
+                start_over,
+            } => {
+                let _changing = self.0.changing.lock().await;
+                Reply::Item(engine.set_url(&id, &url, headers, start_over).await?.into())
+            }
             Request::SetPriority { id, priority } => {
                 let d = engine.set_priority(&id, priority)?;
                 Reply::Item(self.find(&d.id)?)
@@ -149,6 +177,8 @@ impl Worker {
                 self.configure(settings);
                 Reply::Done
             }
+            Request::Settings => Reply::Settings(self.settings()),
+            Request::Inspect { id } => Reply::Details(self.inspect(&id)?),
             Request::List => Reply::Items(self.items()?),
             Request::Find { id } => Reply::Item(self.find(&id)?),
             Request::Wait { ids, ms } => {
@@ -180,6 +210,19 @@ impl Worker {
         for r in self.0.running.lock().unwrap().values_mut() {
             let bytes = r.progress.borrow().downloaded;
             r.speed.update(bytes, now);
+            if r.speeds.len() == SPEEDS_KEPT {
+                r.speeds.pop_front();
+            }
+            r.speeds.push_back(r.speed.rate as u64);
+            let connections = r.activity.connections();
+            // Fewer after a retry, which starts counting from zero.
+            r.connections.truncate(connections.len());
+            for (i, c) in connections.iter().enumerate() {
+                match r.connections.get_mut(i) {
+                    Some(speed) => speed.update(c.received, now),
+                    None => r.connections.push(Speed::new(c.received)),
+                }
+            }
         }
     }
 
@@ -199,8 +242,19 @@ impl Worker {
             c.max_per_host = s.max_per_host.unwrap_or(c.max_per_host);
             c.max_segments = s.max_segments.unwrap_or(c.max_segments);
             c.max_retries = s.max_retries.unwrap_or(c.max_retries);
-            c.rate_limit = s.rate_limit.or(c.rate_limit);
+            c.rate_limit = s.rate_limit.or(c.rate_limit).filter(|r| *r > 0);
         });
+    }
+
+    fn settings(&self) -> Settings {
+        let c = self.0.engine.config();
+        Settings {
+            max_active: Some(c.max_active),
+            max_per_host: Some(c.max_per_host),
+            max_segments: Some(c.max_segments),
+            max_retries: Some(c.max_retries),
+            rate_limit: Some(c.rate_limit.unwrap_or(0)),
+        }
     }
 
     fn is_running(&self, id: &str) -> bool {
@@ -217,6 +271,28 @@ impl Worker {
             item.update(progress, *speed);
         }
         Ok(item)
+    }
+
+    fn inspect(&self, id: &str) -> Result<Details> {
+        let item = self.find(id)?;
+        let (mut connections, mut speeds) = (Vec::new(), Vec::new());
+        if let Some(r) = self.0.running.lock().unwrap().get(&item.id) {
+            speeds.extend(&r.speeds);
+            for (i, c) in r.activity.connections().into_iter().enumerate() {
+                let speed = r.connections.get(i).map_or(0, |s| s.rate as u64);
+                connections.push(Connection {
+                    open: c.open,
+                    speed: if c.open { speed } else { 0 },
+                    pieces: c.pieces,
+                });
+            }
+        }
+        Ok(Details {
+            ranges: self.0.engine.find(&item.id)?.ranges().to_vec(),
+            item,
+            connections,
+            speeds,
+        })
     }
 
     fn items(&self) -> Result<Vec<Item>> {
@@ -242,6 +318,7 @@ impl Worker {
     async fn start(&self, id: &str, headers: Vec<(String, String)>) -> Result<()> {
         let mut handle = self.0.engine.start(id, headers).await?;
         let (control, progress) = (handle.control(), handle.progress());
+        let activity = handle.activity();
         let bytes = progress.borrow().downloaded;
         {
             let mut running = self.0.running.lock().unwrap();
@@ -249,15 +326,13 @@ impl Worker {
             if self.0.stopping.load(SeqCst) {
                 control.requeue();
             }
-            let speed = Speed {
-                bytes,
-                at: Instant::now(),
-                rate: 0.0,
-            };
             let entry = Running {
                 control,
                 progress,
-                speed,
+                speed: Speed::new(bytes),
+                speeds: VecDeque::new(),
+                activity,
+                connections: Vec::new(),
             };
             running.insert(id.into(), entry);
         }

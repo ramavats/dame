@@ -103,7 +103,9 @@ dm show <id>                         # details of one download
 dm pause <id>                        # or --all
 dm resume <id>                       # continue after a pause or failure
 dm resume <id> --background          # the same, without waiting for it
+dm resume <id> --url <new link>      # when the old link has expired
 dm cancel <id> --delete-partial      # stop and remove partial data
+dm remove <id>                       # off the list; or --finished. Keeps files
 
 dm status                            # is anything running in the background?
 dm stop                              # stop everything, keeping the queue

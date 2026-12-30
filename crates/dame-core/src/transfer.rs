@@ -7,6 +7,7 @@ use reqwest::{Client, Response, Url};
 use tokio::sync::{Semaphore, mpsc};
 use tokio::task::JoinSet;
 
+use crate::activity::Activity;
 use crate::http::{self, ResumeReply};
 use crate::limiter::Limiter;
 use crate::segments::Plan;
@@ -34,6 +35,7 @@ pub(crate) struct Fetch {
     pub url: Url,
     pub headers: HeaderMap,
     pub expected: Option<u64>,
+    pub activity: Activity,
     /// Set only if more connections are allowed for this resource.
     pub split: Option<Split>,
 }
@@ -123,6 +125,7 @@ impl Shared {
             Some(resp) => resp,
             None => self.open(offset).await?,
         };
+        let reading = self.fetch.activity.open(offset);
         while let Some(mut bytes) = resp.chunk().await? {
             let take = self.plan.lock().unwrap().take(id, bytes.len());
             bytes.truncate(take.len);
@@ -138,6 +141,7 @@ impl Shared {
             for limit in &self.fetch.limits {
                 limit.wait(take.len).await;
             }
+            reading.received(take.len);
             // A closed channel means the writer failed and will say why.
             if self.chunks.send(chunk).await.is_err() || take.finished {
                 return Ok(());

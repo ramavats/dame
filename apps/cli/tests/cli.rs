@@ -454,3 +454,67 @@ async fn sigkill_with_several_connections() {
             .all(|r| r.range_start().is_some_and(|n| n > 0))
     );
 }
+
+/// The old link works for half of the file and then expires.
+#[tokio::test(flavor = "multi_thread")]
+async fn an_expired_link_can_be_replaced() {
+    let server = TestServer::start(|req, i| match (req.path.as_str(), i) {
+        ("/f.bin?t=1", 0) => Reply {
+            cut_after: Some(2_000_000),
+            ..Reply::file(req, &data(), "\"v1\"")
+        },
+        ("/f.bin?t=2", _) => Reply::file(req, &data(), "\"v1\""),
+        ("/login", _) => Reply::new(200, "<html>"),
+        _ => Reply::new(403, ""),
+    })
+    .await;
+    let (state, dest) = (State::new(), TempDir::new().unwrap());
+    let dir = dest.path().to_str().unwrap();
+    let out = dm(&state, &["get", &server.url("/f.bin?t=1"), "-d", dir])
+        .output()
+        .unwrap();
+    assert!(text(&out).contains("403"), "{}", text(&out));
+    let had = state.committed();
+    assert!(had > 0);
+    let id = listing(&state)[..8].to_string();
+    assert!(text(&dm(&state, &["remove", &id]).output().unwrap()).contains("cancel it first"));
+
+    let resume = |link: &str| {
+        let url = server.url(link);
+        text(
+            &dm(&state, &["resume", &id, "--url", &url])
+                .output()
+                .unwrap(),
+        )
+    };
+    let wrong = resume("/login");
+    assert!(wrong.contains("nothing was lost"), "{wrong}");
+    assert_eq!(state.committed(), had);
+    let right = resume("/f.bin?t=2");
+    assert!(right.contains("Saved"), "{right}");
+    assert!(std::fs::read(dest.path().join("f.bin")).unwrap() == data());
+
+    assert!(ok(&state, &["remove", "--finished"]).contains("f.bin"));
+    assert_eq!(listing(&state), "");
+    assert!(ok(&state, &["remove", "--finished"]).contains("Nothing"));
+    assert!(dest.path().join("f.bin").exists());
+}
+
+#[tokio::test(flavor = "multi_thread")]
+async fn show_lists_the_speed_of_each_connection() {
+    // Large enough for two connections, and slow enough to look at.
+    let body: Arc<Vec<u8>> = Arc::new(vec![7; 12_000_000]);
+    let server = TestServer::start(move |req, _| Reply {
+        delay: Some(Duration::from_millis(10)),
+        ..Reply::file(req, &body, "\"v\"")
+    })
+    .await;
+    let (state, dest) = (State::new(), TempDir::new().unwrap());
+    let dir = dest.path().to_str().unwrap();
+    ok(&state, &["add", &server.url("/f.bin"), "-d", dir]);
+    let id = listing(&state)[..8].to_string();
+    wait_for(|| {
+        let shown = ok(&state, &["show", &id]);
+        shown.contains("/s + ") && !shown.contains("0 B/s")
+    });
+}

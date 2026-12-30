@@ -1,5 +1,5 @@
-use std::collections::HashMap;
 use std::collections::hash_map::Entry;
+use std::collections::{HashMap, HashSet};
 use std::fs::{File, OpenOptions, TryLockError};
 use std::path::Path;
 use std::sync::{Arc, Mutex};
@@ -10,6 +10,7 @@ use reqwest::{Client, Response, StatusCode};
 use tokio::sync::{Semaphore, mpsc, watch};
 use tokio::task::{JoinHandle, spawn_blocking};
 
+use crate::activity::Activity;
 use crate::http::{self, ResumeReply};
 use crate::limiter::Limiter;
 use crate::queue::{Gate, Slot};
@@ -181,6 +182,7 @@ impl Control {
 pub struct Handle {
     control: Control,
     progress: watch::Receiver<Progress>,
+    activity: Activity,
     task: JoinHandle<Result<Download>>,
 }
 
@@ -192,6 +194,10 @@ impl Handle {
     /// Latest state only, so a slow reader never holds up the transfer.
     pub fn progress(&self) -> watch::Receiver<Progress> {
         self.progress.clone()
+    }
+
+    pub fn activity(&self) -> Activity {
+        self.activity.clone()
     }
 
     /// Final record: completed, paused, requeued or cancelled. Failures are returned as errors
@@ -312,6 +318,7 @@ impl Engine {
             ranges: Ranges::default(),
             validator: None,
             content_encoding: None,
+            relinked: false,
             sha256,
             has_secrets: !headers.is_empty(),
             finalizing: false,
@@ -354,6 +361,10 @@ impl Engine {
         self.0.gate.set_priority(&d.id, priority);
         d.priority = priority;
         Ok(d)
+    }
+
+    pub fn config(&self) -> EngineConfig {
+        self.0.config()
     }
 
     /// Change settings while running. Downloads that are already transferring keep
@@ -424,9 +435,12 @@ impl Engine {
         let turn = self.0.join_queue(&d)?;
         let (stop, stop_rx) = watch::channel(None);
         let (progress_tx, progress) = watch::channel(Progress::from(&d));
+        let activity = Activity::default();
         let inner = self.0.clone();
+        let shown = activity.clone();
         let task = tokio::spawn(async move {
             let job = Job {
+                activity,
                 limit: guard.limit.clone(),
                 inner: inner.clone(),
                 headers,
@@ -457,6 +471,7 @@ impl Engine {
         Ok(Handle {
             control: Control(stop),
             progress,
+            activity: shown,
             task,
         })
     }
@@ -519,15 +534,95 @@ impl Engine {
             inner.store.save(&d)?;
             inner.secrets.delete(&d.id);
             if delete_partial {
-                let part = d.part_path();
-                match std::fs::remove_file(&part) {
-                    Err(e) if e.kind() != std::io::ErrorKind::NotFound => {
-                        return Err(Error::file(part)(e));
-                    }
-                    _ => {}
-                }
+                writer::delete_part(&d)?;
             }
             Ok(d)
+        })
+        .await
+    }
+
+    /// Give an inactive download another link to the same file. `headers` replaces the
+    /// stored ones; if empty, those are kept only for the same server.
+    ///
+    /// Partial data is kept, and the download fails rather than mixing it with another
+    /// file. With `start_over` it is dropped, and the link may lead to anything.
+    pub async fn set_url(
+        &self,
+        id: &str,
+        url: &str,
+        mut headers: Vec<(String, String)>,
+        start_over: bool,
+    ) -> Result<Download> {
+        let mut url = http::parse_url(url)?;
+        if let Some(value) = take_userinfo(&mut url) {
+            headers.push((AUTHORIZATION.to_string(), value));
+        }
+        http::parse_headers(&headers)?;
+        let id = self.0.store.find(id)?.id;
+        let guard = ActiveGuard::new(&self.0, &id)?;
+        self.blocking(move |inner| {
+            let _guard = guard;
+            let mut d = inner.store.find(&id)?;
+            if d.status == Status::Completed {
+                return Err(Error::AlreadyCompleted(d.id));
+            }
+            let same_server = http::parse_url(&d.url)?.origin() == url.origin();
+            d.url = url.into();
+            if d.status != Status::Queued {
+                d.status = Status::Paused;
+            }
+            d.notice = None;
+            d.error = None;
+            if start_over {
+                d.forget_content();
+            }
+            d.relinked = !d.ranges.is_empty();
+            let old_headers = d.has_secrets;
+            if !headers.is_empty() {
+                // At no point may a crash leave one server's headers with another's link.
+                inner.secrets.delete(&d.id);
+                d.has_secrets = true;
+                inner.store.save(&d)?;
+                inner.remember(&mut d, &headers)?;
+            } else if old_headers && !same_server {
+                inner.secrets.delete(&d.id);
+                d.has_secrets = false;
+                d.notice = Some(
+                    "the new link is on another server, so the request headers were removed".into(),
+                );
+            }
+            inner.store.save(&d)?;
+            Ok(d)
+        })
+        .await
+    }
+
+    /// Take completed or cancelled downloads off the list. Finished files stay; partial
+    /// data of cancelled ones is deleted. Changes nothing if one of them is not finished.
+    pub async fn remove(&self, ids: &[String]) -> Result<Vec<Download>> {
+        let ids: Result<HashSet<_>> = ids.iter().map(|id| Ok(self.0.store.find(id)?.id)).collect();
+        let guards: Result<Vec<_>> = ids?
+            .iter()
+            .map(|id| ActiveGuard::new(&self.0, id))
+            .collect();
+        let guards = guards?;
+        self.blocking(move |inner| {
+            let mut all = Vec::new();
+            for guard in &guards {
+                let d = inner.store.find(&guard.id)?;
+                if !matches!(d.status, Status::Completed | Status::Cancelled) {
+                    return Err(Error::NotFinished(d.id));
+                }
+                all.push(d);
+            }
+            for d in &all {
+                if d.status == Status::Cancelled {
+                    writer::delete_part(d)?;
+                }
+                inner.secrets.delete(&d.id);
+                inner.store.remove(&d.id)?;
+            }
+            Ok(all)
         })
         .await
     }
@@ -599,6 +694,7 @@ impl Drop for ActiveGuard {
 }
 
 struct Job {
+    activity: Activity,
     limit: Arc<Limiter>,
     inner: Arc<Inner>,
     headers: HeaderMap,
@@ -727,13 +823,31 @@ impl Job {
         } else if resuming {
             let validator = d.validator.clone().unwrap_or_default();
             let resp = http::get(client, &url, &self.headers, Some((offset, &validator))).await?;
-            match http::check_resume(
+            let reply = http::check_resume(
                 resp.status(),
                 resp.headers(),
                 offset,
                 d.expected_len,
                 &validator,
-            )? {
+            )?;
+            if d.relinked {
+                let same = match &reply {
+                    ResumeReply::Append { .. } => {
+                        http::proves_same(resp.headers(), d.expected_len, &validator)
+                    }
+                    ResumeReply::Full(_) => offset == 0 && is_same(d, &resp),
+                    ResumeReply::Restart(_) => false,
+                };
+                if !same {
+                    // Most likely a wrong link or a login page. Keep what the user has.
+                    return Err(Error::OtherFile(match reply {
+                        ResumeReply::Restart(why) => why,
+                        _ => "the server sent another version, size or page".into(),
+                    }));
+                }
+                d.relinked = false;
+            }
+            match reply {
                 ResumeReply::Append { total } => {
                     tracing::info!(id = %d.id, offset, "resuming");
                     d.expected_len = total;
@@ -766,6 +880,7 @@ impl Job {
 
     /// Fill the gaps on disk. Returns a status if the user stopped it.
     async fn receive(&self, d: &mut Download, opened: Opened) -> Result<Option<Status>> {
+        self.activity.clear();
         let config = self.inner.config();
         let split = match (&d.validator, &d.content_encoding, d.expected_len) {
             (Some(validator), None, Some(_)) if config.max_segments > 1 => Some(Split {
@@ -782,6 +897,7 @@ impl Job {
             url: http::parse_url(&d.url)?,
             headers: self.headers.clone(),
             expected: d.expected_len,
+            activity: self.activity.clone(),
             split,
         };
         let (tx, rx) = mpsc::channel(QUEUED_CHUNKS);
@@ -885,10 +1001,7 @@ const UNCONFIRMED_SIZE: &str =
 
 fn restart(d: &mut Download, why: &str) {
     tracing::info!(id = %d.id, why, "restarting from the beginning");
-    d.set_ranges(Ranges::default());
-    d.expected_len = None;
-    d.validator = None;
-    d.content_encoding = None;
+    d.forget_content();
     d.notice = Some(format!("restarted from the beginning: {why}"));
 }
 

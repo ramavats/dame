@@ -47,9 +47,11 @@ mod unix {
         match UnixStream::connect(dir.join(FILE)).await {
             Ok(c) => Ok(Some(c)),
             Err(e) => match e.kind() {
-                ErrorKind::NotFound | ErrorKind::ConnectionRefused | ErrorKind::InvalidInput => {
-                    Ok(None)
-                }
+                ErrorKind::NotFound
+                | ErrorKind::ConnectionRefused
+                // It ended before it accepted this connection.
+                | ErrorKind::ConnectionReset
+                | ErrorKind::InvalidInput => Ok(None),
                 _ => Err(e),
             },
         }

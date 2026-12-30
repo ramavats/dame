@@ -1,9 +1,11 @@
 //! Local-first download engine. The README explains the rules it follows.
 
+mod activity;
 mod engine;
 mod error;
 mod filename;
 mod http;
+mod kind;
 mod limiter;
 mod model;
 mod queue;
@@ -13,9 +15,11 @@ mod store;
 mod transfer;
 mod writer;
 
+pub use activity::{Activity, Connection};
 pub use engine::{Control, Engine, EngineConfig, Handle, View, create_private_dir};
 pub use error::{Error, Result};
 pub use http::redact;
+pub use kind::Kind;
 pub use model::{Download, NewDownload, Priority, Progress, Status};
 pub use secrets::{MemorySecretStore, OsSecretStore, Persistence, SecretStore};
 

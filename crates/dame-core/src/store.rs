@@ -37,6 +37,7 @@ const MIGRATIONS: &[&str] = &[
     "ALTER TABLE downloads ADD COLUMN ranges TEXT NOT NULL DEFAULT '';
      UPDATE downloads SET ranges = '0-' || committed_len WHERE committed_len > 0;",
     "ALTER TABLE downloads ADD COLUMN rate_limit INTEGER;",
+    "ALTER TABLE downloads ADD COLUMN relinked INTEGER NOT NULL DEFAULT 0;",
 ];
 
 pub(crate) struct Store(Mutex<Connection>);
@@ -86,10 +87,11 @@ impl Store {
             "INSERT INTO downloads
              (id, url, dest_dir, filename, filename_fixed, status, expected_len, committed_len,
               validator, content_encoding, sha256, has_secrets, finalizing, notice, error,
-              created_at, updated_at, priority, ranges, position)
-             VALUES (?1,?2,?3,?4,?5,?6,?7,?8,?9,?10,?11,?12,?13,?14,?15,?16,?17,?18,?19,
+              created_at, updated_at, priority, ranges, relinked, position)
+             VALUES (?1,?2,?3,?4,?5,?6,?7,?8,?9,?10,?11,?12,?13,?14,?15,?16,?17,?18,?19,?20,
                      (SELECT COALESCE(MAX(position), 0) + 1 FROM downloads))
              ON CONFLICT (id) DO UPDATE SET
+              url = excluded.url, relinked = excluded.relinked,
               filename = excluded.filename, status = excluded.status,
               expected_len = excluded.expected_len, committed_len = excluded.committed_len,
               ranges = excluded.ranges,
@@ -117,8 +119,15 @@ impl Store {
                 now(),
                 d.priority as i64,
                 d.ranges.to_text(),
+                d.relinked,
             ],
         )?;
+        Ok(())
+    }
+
+    pub fn remove(&self, id: &str) -> Result<()> {
+        self.conn()
+            .execute("DELETE FROM downloads WHERE id = ?1", [id])?;
         Ok(())
     }
 
@@ -221,6 +230,7 @@ fn from_row(r: &Row<'_>) -> rusqlite::Result<Download> {
         ranges,
         validator: r.get("validator")?,
         content_encoding: r.get("content_encoding")?,
+        relinked: r.get("relinked")?,
         sha256: r.get("sha256")?,
         has_secrets: r.get("has_secrets")?,
         finalizing: r.get("finalizing")?,

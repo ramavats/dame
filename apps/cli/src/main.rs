@@ -75,6 +75,12 @@ enum Command {
         /// Continue in the background instead of showing the progress
         #[arg(short, long)]
         background: bool,
+        /// Use this link from now on, if the old one has expired. It must lead to the same file
+        #[arg(long)]
+        url: Option<String>,
+        /// Drop the data downloaded so far, for a link to a different file
+        #[arg(long, requires = "url")]
+        start_over: bool,
         #[command(flatten)]
         headers: Headers,
         #[command(flatten)]
@@ -90,6 +96,15 @@ enum Command {
         /// Also delete the data downloaded so far
         #[arg(long)]
         delete_partial: bool,
+    },
+    /// Take downloads off the list. Finished files are not deleted
+    Remove {
+        /// Completed or cancelled ones; partial data of cancelled ones is deleted
+        #[arg(required_unless_present = "finished")]
+        ids: Vec<String>,
+        /// Remove everything that is completed
+        #[arg(long, conflicts_with = "ids")]
+        finished: bool,
     },
     /// Show whether downloads are running in the background
     Status,
@@ -138,8 +153,8 @@ struct Limits {
     /// Retries in a row after temporary failures [default: 5]
     #[arg(long)]
     retries: Option<u32>,
-    /// Total speed limit per second, such as 500K or 2.5M
-    #[arg(short, long, value_parser = parse_rate)]
+    /// Total speed limit per second, such as 500K or 2.5M, or "none"
+    #[arg(short, long, value_parser = parse_total_rate)]
     limit: Option<u64>,
 }
 
@@ -337,14 +352,34 @@ async fn run(cli: Cli) -> Result<ExitCode, AnyError> {
         Command::Resume {
             id,
             background,
+            url,
+            start_over,
             headers,
             limits,
         } => {
             let mut signal = StopSignal::install()?;
-            let headers = headers.read()?;
+            let mut headers = headers.read()?;
             // Before a worker is started for nothing.
             let id = find(&data_dir, &id).await?.id;
             let mut worker = start_worker(&data_dir, limits.into()).await?;
+            if let Some(url) = url {
+                let i = item(worker.request(&Request::Find { id: id.clone() }).await?)?;
+                if i.running {
+                    let short = &id[..8];
+                    return Err(format!("{short} is running; pause it to change its link").into());
+                }
+                let request = Request::SetUrl {
+                    id: id.clone(),
+                    url,
+                    // Stored along with the link, so not needed again below.
+                    headers: std::mem::take(&mut headers),
+                    start_over,
+                };
+                let i = item(worker.request(&request).await?)?;
+                if let Some(n) = &i.notice {
+                    eprintln!("note: {n}");
+                }
+            }
             let i = item(worker.request(&Request::Start { id, headers }).await?)?;
             if background {
                 println!("Continuing {}  {}", &i.id[..8], i.filename);
@@ -372,6 +407,21 @@ async fn run(cli: Cli) -> Result<ExitCode, AnyError> {
                     speed,
                     i.filename
                 );
+            }
+            Ok(ExitCode::SUCCESS)
+        }
+        Command::Remove { mut ids, finished } => {
+            let mut link = link().await?;
+            if finished {
+                let mut all = items(link.request(Request::List).await?)?;
+                all.retain(|i| i.status == Status::Completed);
+                ids = all.into_iter().map(|i| i.id).collect();
+            }
+            let removed = items(link.request(Request::Remove { ids }).await?)?;
+            match &removed[..] {
+                [] => println!("Nothing to remove"),
+                [i] => println!("Removed {} from the list", i.filename),
+                all => println!("Removed {} downloads from the list", all.len()),
             }
             Ok(ExitCode::SUCCESS)
         }
@@ -407,14 +457,32 @@ async fn run(cli: Cli) -> Result<ExitCode, AnyError> {
             Ok(run_worker(&data_dir, idle).await)
         }
         Command::Show { id } => {
-            let i = find(&data_dir, &id).await?;
+            let mut connections = Vec::new();
+            let i = match Client::connect(&data_dir).await? {
+                Some(mut worker) => match worker.request(&Request::Inspect { id }).await? {
+                    Reply::Details(d) => {
+                        connections = d.connections;
+                        d.item
+                    }
+                    _ => return Err(UNEXPECTED.into()),
+                },
+                None => find(&data_dir, &id).await?,
+            };
             println!("ID:       {}", i.id);
             println!("Status:   {}", i.status.as_str());
             println!("URL:      {}", redact(&i.url));
             println!("File:     {}", i.path.display());
             println!("Progress: {}", amount(i.downloaded, i.total));
+            let speeds: Vec<_> = connections.iter().filter(|c| c.open).collect();
+            if !speeds.is_empty() {
+                let each: Vec<_> = speeds
+                    .iter()
+                    .map(|c| format!("{}/s", size(c.speed)))
+                    .collect();
+                println!("Now:      {}/s ({})", size(i.speed), each.join(" + "));
+            }
             println!("Priority: {}", i.priority.as_str());
-            println!("Speed:    {}", limit_text(i.rate_limit));
+            println!("Limit:    {}", limit_text(i.rate_limit));
             println!(
                 "Checksum: {}",
                 match (i.has_checksum, i.status) {
@@ -523,17 +591,19 @@ async fn find(data_dir: &Path, id: &str) -> Result<Item, AnyError> {
     }
 }
 
+const UNEXPECTED: &str = "unexpected answer from the background worker";
+
 fn item(reply: Reply) -> Result<Item, AnyError> {
     match reply {
         Reply::Item(i) => Ok(i),
-        _ => Err("unexpected answer from the background worker".into()),
+        _ => Err(UNEXPECTED.into()),
     }
 }
 
 fn items(reply: Reply) -> Result<Vec<Item>, AnyError> {
     match reply {
         Reply::Items(i) => Ok(i),
-        _ => Err("unexpected answer from the background worker".into()),
+        _ => Err(UNEXPECTED.into()),
     }
 }
 
@@ -845,6 +915,14 @@ fn parse_rate(text: &str) -> Result<u64, String> {
     match number.parse::<f64>() {
         Ok(n) if n.is_finite() && n * factor >= 1.0 => Ok((n * factor) as u64),
         _ => Err("expected a speed such as 500K or 2.5M".into()),
+    }
+}
+
+/// For the total limit, zero removes it.
+fn parse_total_rate(text: &str) -> Result<u64, String> {
+    match text {
+        "none" => Ok(0),
+        rate => parse_rate(rate),
     }
 }
 

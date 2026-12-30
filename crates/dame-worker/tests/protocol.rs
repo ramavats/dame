@@ -6,7 +6,7 @@ use std::path::Path;
 use std::time::Duration;
 
 use dame_core::{Engine, EngineConfig, MemorySecretStore};
-use dame_worker::{Client, Reply, Request, serve};
+use dame_worker::{Client, Reply, Request, Settings, serve};
 use tempfile::TempDir;
 use tokio::io::{AsyncBufReadExt, AsyncWriteExt, BufReader};
 use tokio::net::UnixStream;
@@ -61,7 +61,7 @@ async fn bad_messages_do_no_harm() {
     assert!(got[1].contains("another version"), "{got:?}");
     let got = say(
         dir.path(),
-        b"{\"hello\":{\"version\":1}}\n{\"dance\":1}\n\"list\"\n",
+        b"{\"hello\":{\"version\":2}}\n{\"dance\":1}\n\"list\"\n",
     )
     .await;
     assert!(got[1].contains("bad request"), "{got:?}");
@@ -87,4 +87,28 @@ async fn connections_are_limited_but_recover() {
     open.clear();
     tokio::time::sleep(Duration::from_millis(100)).await;
     assert!(Client::connect(dir.path()).await.unwrap().is_some());
+}
+
+#[tokio::test]
+async fn settings_can_be_read_and_a_limit_removed() {
+    let dir = TempDir::new().unwrap();
+    start(dir.path()).await;
+    let mut client = Client::connect(dir.path()).await.unwrap().unwrap();
+    let mut limit = async |rate_limit| {
+        let change = Settings {
+            rate_limit,
+            ..Default::default()
+        };
+        client.request(&Request::Configure(change)).await.unwrap();
+        match client.request(&Request::Settings).await.unwrap() {
+            Reply::Settings(s) => {
+                assert_eq!((s.max_active, s.max_segments), (Some(3), Some(4)));
+                s.rate_limit
+            }
+            other => panic!("{other:?}"),
+        }
+    };
+    assert_eq!(limit(Some(5_000_000)).await, Some(5_000_000));
+    assert_eq!(limit(None).await, Some(5_000_000));
+    assert_eq!(limit(Some(0)).await, Some(0));
 }

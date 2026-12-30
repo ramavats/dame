@@ -104,6 +104,9 @@ pub struct Download {
     /// Strong ETag or trustworthy Last-Modified, usable in `If-Range`.
     pub validator: Option<String>,
     pub content_encoding: Option<String>,
+    /// The link was changed. The data on disk may only be continued once the new
+    /// link has proven to lead to the same file.
+    pub(crate) relinked: bool,
     pub sha256: Option<String>,
     /// Custom headers were supplied. Their values are never stored here.
     pub has_secrets: bool,
@@ -123,6 +126,21 @@ impl Download {
     pub(crate) fn set_ranges(&mut self, ranges: Ranges) {
         self.committed_len = ranges.total();
         self.ranges = ranges;
+    }
+
+    /// The bytes that are safely on disk: sorted, end-exclusive.
+    pub fn ranges(&self) -> &[(u64, u64)] {
+        self.ranges.as_slice()
+    }
+
+    /// Forget everything that is known about the file, including the partial data.
+    pub(crate) fn forget_content(&mut self) {
+        self.set_ranges(Ranges::default());
+        self.expected_len = None;
+        self.validator = None;
+        self.content_encoding = None;
+        self.relinked = false;
+        self.finalizing = false;
     }
 
     pub fn path(&self) -> PathBuf {

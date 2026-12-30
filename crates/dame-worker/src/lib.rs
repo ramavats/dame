@@ -13,7 +13,7 @@ mod transport;
 mod worker;
 
 pub use client::{Client, Link};
-pub use protocol::{About, Item, Reply, Request, Settings};
+pub use protocol::{About, Connection, Details, Item, Reply, Request, Settings};
 pub use server::serve;
 pub use spawn::detach;
 pub use worker::Worker;

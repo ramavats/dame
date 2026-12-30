@@ -1108,3 +1108,190 @@ async fn paused_downloads_stay_out_of_the_queue() {
     assert_eq!(done.unwrap().error, None);
     assert!(engine.pause(&a.id).await.is_err());
 }
+
+/// 400 KB on disk, then the link is changed to `path` on the same server.
+async fn relinked(
+    later: impl Fn(&test_server::Request) -> Reply + Send + Sync + 'static,
+) -> (Env, Engine, TestServer, Download) {
+    let (env, engine, server, d) = interrupted(|r| r, later).await;
+    let had = d.committed_len;
+    assert!(had > 0);
+    let url = server.url("/new?token=2");
+    let d = engine.set_url(&d.id, &url, vec![], false).await.unwrap();
+    assert_eq!((d.url, d.status), (url, Status::Paused));
+    assert_eq!((d.committed_len, d.error), (had, None));
+    let d = engine.find(&d.id).unwrap();
+    (env, engine, server, d)
+}
+
+#[tokio::test]
+async fn a_new_link_to_the_same_file_continues() {
+    let (_env, engine, server, d) = relinked(|req| Reply::file(req, &data(0), "\"v1\"")).await;
+    let done = run(&engine, &d.id).await.unwrap();
+    assert_content(&done, &data(0));
+    assert_eq!(done.filename, "file.bin");
+    let last = server.requests().pop().unwrap();
+    assert_eq!(last.path, "/new?token=2");
+    assert_eq!(last.range_start(), Some(d.committed_len as usize));
+}
+
+#[tokio::test]
+async fn a_new_link_to_something_else_loses_nothing() {
+    type Later = fn(&test_server::Request) -> Reply;
+    let cases: [(&str, Later); 6] = [
+        ("a login page", |_| {
+            Reply::new(200, "<html>").with("ETag", "\"p\"")
+        }),
+        ("another version", |req| {
+            Reply::file(req, &data(1), "\"v2\"")
+        }),
+        ("a page without a validator", |_| Reply::new(200, "<html>")),
+        ("another size, same tag", |req| {
+            Reply::file(req, &data(1)[..900_000], "\"v1\"")
+        }),
+        // Accepted for an unchanged link, but no proof for a new one.
+        ("no tag", |req| {
+            let mut r = Reply::file(req, &data(1), "\"v1\"");
+            r.headers.retain(|h| h.0 != "ETag");
+            r
+        }),
+        ("no total size", |req| {
+            let n = req.range_start().unwrap();
+            Reply::new(206, &data(1)[n..])
+                .with("Content-Range", format!("bytes {n}-{}/*", LEN - 1))
+                .with("ETag", "\"v1\"")
+        }),
+    ];
+    for (name, later) in cases {
+        let (_env, engine, _server, d) = relinked(later).await;
+        let part = std::fs::read(d.part_path()).unwrap();
+        for _ in 0..2 {
+            let err = run(&engine, &d.id).await.unwrap_err();
+            assert!(matches!(err, Error::OtherFile(_)), "{name}: {err}");
+        }
+        assert!(std::fs::read(d.part_path()).unwrap() == part, "{name}");
+        let now = engine.find(&d.id).unwrap();
+        assert_eq!(now.committed_len, d.committed_len, "{name}");
+        assert_eq!(now.status, Status::Failed);
+    }
+}
+
+#[tokio::test]
+async fn a_new_link_can_start_over() {
+    let (_env, engine, server, d) = relinked(|req| Reply::file(req, &data(1), "\"v2\"")).await;
+    run(&engine, &d.id).await.unwrap_err();
+    let url = server.url("/other.bin");
+    let d = engine.set_url(&d.id, &url, vec![], true).await.unwrap();
+    assert_eq!(d.committed_len, 0);
+    let d = run(&engine, &d.id).await.unwrap();
+    assert_content(&d, &data(1));
+    assert_eq!(d.filename, "other.bin");
+    let again = engine.set_url(&d.id, &url, vec![], false).await;
+    assert!(matches!(again, Err(Error::AlreadyCompleted(_))));
+}
+
+#[tokio::test]
+async fn a_new_link_never_sends_old_headers_to_another_server() {
+    let reply = |req: &test_server::Request, _| Reply::file(req, &data(0), "\"v\"");
+    let (first, second) = (
+        TestServer::start(reply).await,
+        TestServer::start(reply).await,
+    );
+    let env = Env::new();
+    let engine = env.engine();
+    let headers = vec![("X-Key".to_string(), "old".to_string())];
+    let add = async || {
+        let mut new = env.new_download(first.url("/a"));
+        new.headers = headers.clone();
+        engine.add(new).await.unwrap().id
+    };
+    let key = |server: &TestServer| {
+        let last = server.requests().pop().unwrap();
+        last.header("x-key").map(str::to_string)
+    };
+
+    let id = add().await;
+    engine
+        .set_url(&id, &first.url("/b"), vec![], false)
+        .await
+        .unwrap();
+    run(&engine, &id).await.unwrap();
+    assert_eq!(key(&first).as_deref(), Some("old"));
+
+    let id = add().await;
+    let d = engine
+        .set_url(&id, &second.url("/b"), vec![], false)
+        .await
+        .unwrap();
+    assert!(d.notice.unwrap().contains("headers were removed"));
+    run(&engine, &id).await.unwrap();
+    assert_eq!(key(&second), None);
+
+    let id = add().await;
+    let new = vec![("X-Key".to_string(), "new".to_string())];
+    let url = second.url("/c").replace("//", "//bob:hunter2@");
+    let d = engine.set_url(&id, &url, new, false).await.unwrap();
+    assert!(!d.url.contains("hunter2"));
+    run(&engine, &id).await.unwrap();
+    assert_eq!(key(&second).as_deref(), Some("new"));
+    let last = second.requests().pop().unwrap();
+    assert_eq!(last.header("authorization"), Some("Basic Ym9iOmh1bnRlcjI="));
+
+    let id = add().await;
+    let bad = engine.set_url(&id, "ftp://h/f", vec![], false).await;
+    assert!(matches!(bad, Err(Error::InvalidInput(_))));
+    let _handle = engine.start(&id, vec![]).await.unwrap();
+    let running = engine.set_url(&id, &first.url("/d"), vec![], false).await;
+    assert!(matches!(running, Err(Error::AlreadyActive(_))));
+}
+
+#[tokio::test]
+async fn removing_takes_only_finished_ones_off_the_list() {
+    let (env, engine, server, failed) =
+        interrupted(|r| r, |req| Reply::file(req, &data(0), "\"v1\"")).await;
+    let done = engine
+        .add(env.new_download(server.url("/done")))
+        .await
+        .unwrap();
+    run(&engine, &done.id).await.unwrap();
+
+    let ids = [done.id.clone(), failed.id.clone()];
+    let refused = engine.remove(&ids).await;
+    assert!(matches!(refused, Err(Error::NotFinished(id)) if id == failed.id));
+    assert_eq!(engine.list().unwrap().len(), 2);
+
+    engine.cancel(&failed.id, false).await.unwrap();
+    assert!(failed.part_path().exists());
+    // Naming one twice, once by a prefix, is harmless.
+    let ids = [&ids[0], &ids[1], &ids[0][..8]].map(String::from);
+    assert_eq!(engine.remove(&ids).await.unwrap().len(), 2);
+    assert!(engine.list().unwrap().is_empty());
+    assert_eq!(env.files(), ["done"]);
+}
+
+#[tokio::test]
+async fn activity_shows_which_connection_fetched_what() {
+    let server = TestServer::start(|req, _| slow(Reply::file(req, &data(0), "\"v\""))).await;
+    let env = Env::new();
+    let engine = segmented(&env);
+    let d = engine
+        .add(env.new_download(server.url("/f")))
+        .await
+        .unwrap();
+    let mut handle = engine.start(&d.id, vec![]).await.unwrap();
+    let activity = handle.activity();
+    let d = handle.wait().await.unwrap();
+    assert_content(&d, &data(0));
+    assert_eq!(d.ranges(), [(0, LEN as u64)]);
+
+    let all = activity.connections();
+    assert!((2..=4).contains(&all.len()), "{all:?}");
+    assert!(all.iter().all(|c| !c.open && c.received > 0));
+    assert_eq!(all.iter().map(|c| c.received).sum::<u64>(), LEN as u64);
+    // Together the pieces cover the file, without gaps or overlaps.
+    let mut pieces: Vec<_> = all.iter().flat_map(|c| c.pieces.clone()).collect();
+    pieces.retain(|p| p.0 < p.1);
+    pieces.sort();
+    assert_eq!((pieces[0].0, pieces[pieces.len() - 1].1), (0, LEN as u64));
+    assert!(pieces.windows(2).all(|w| w[0].1 == w[1].0), "{pieces:?}");
+}

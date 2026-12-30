@@ -1,5 +1,13 @@
 # Changelog
 
+## Unreleased
+
+- **Downloads can run in the background.** `dm add` starts right away and continues after you close the terminal. Use `--paused` for the old behaviour of only remembering it.
+- `dm list` shows live progress, speed, and why a download failed.
+- New commands: `dm pause`, `dm status` and `dm stop`. `dm cancel` now works on running downloads.
+- `dm resume --background` continues without waiting.
+- Several `dm` commands can download at the same time.
+
 ## 0.1.0
 
 The first release of Dame: a fast download manager for the command line. The command is `dm`.

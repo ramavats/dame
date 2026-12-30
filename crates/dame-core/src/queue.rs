@@ -7,13 +7,13 @@ use crate::{Priority, Result};
 
 /// Hands out transfer slots by priority, then queue position, within the limits.
 pub(crate) struct Gate {
-    max_active: usize,
-    max_per_host: usize,
     state: Mutex<State>,
 }
 
 #[derive(Default)]
 struct State {
+    max_active: usize,
+    max_per_host: usize,
     active: usize,
     per_host: HashMap<String, usize>,
     waiting: Vec<Waiter>,
@@ -36,10 +36,22 @@ pub(crate) struct Slot {
 impl Gate {
     pub fn new(max_active: usize, max_per_host: usize) -> Arc<Self> {
         Arc::new(Gate {
-            max_active: max_active.max(1),
-            max_per_host: max_per_host.max(1),
-            state: Mutex::default(),
+            state: Mutex::new(State {
+                max_active: max_active.max(1),
+                max_per_host: max_per_host.max(1),
+                ..Default::default()
+            }),
         })
+    }
+
+    /// Lower limits take effect as running transfers finish.
+    pub fn set_limits(self: &Arc<Self>, max_active: usize, max_per_host: usize) {
+        {
+            let mut state = self.state.lock().unwrap();
+            state.max_active = max_active.max(1);
+            state.max_per_host = max_per_host.max(1);
+        }
+        self.dispatch();
     }
 
     /// Join the queue. The receiver may be dropped at any time to leave it.
@@ -89,14 +101,14 @@ impl Gate {
     fn next(&self) -> Option<Waiter> {
         let mut state = self.state.lock().unwrap();
         state.waiting.retain(|w| !w.grant.is_closed());
-        if state.active >= self.max_active {
+        if state.active >= state.max_active {
             return None;
         }
         let (index, _) = state
             .waiting
             .iter()
             .enumerate()
-            .filter(|(_, w)| state.per_host.get(&w.host).copied().unwrap_or(0) < self.max_per_host)
+            .filter(|(_, w)| state.per_host.get(&w.host).copied().unwrap_or(0) < state.max_per_host)
             .min_by_key(|(_, w)| (std::cmp::Reverse(w.priority), w.position))?;
         let w = state.waiting.remove(index);
         state.active += 1;
@@ -156,6 +168,22 @@ mod tests {
         assert!(b.try_recv().is_err());
         drop(a);
         b.try_recv().unwrap();
+    }
+
+    #[test]
+    fn limits_can_change() {
+        let g = Gate::new(1, 1);
+        let a = join(&g, "a", "h", Normal, 1).try_recv().unwrap();
+        let mut b = join(&g, "b", "h", Normal, 2);
+        assert!(b.try_recv().is_err());
+        g.set_limits(2, 2);
+        let b = b.try_recv().unwrap();
+        g.set_limits(1, 1);
+        let mut c = join(&g, "c", "h", Normal, 3);
+        drop(a);
+        assert!(c.try_recv().is_err());
+        drop(b);
+        c.try_recv().unwrap();
     }
 
     #[test]

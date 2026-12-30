@@ -1,0 +1,31 @@
+[package]
+name = "dame-worker"
+version.workspace = true
+edition.workspace = true
+rust-version.workspace = true
+publish.workspace = true
+repository.workspace = true
+license.workspace = true
+description = "Runs the Dame engine in the background and lets other programs control it"
+
+[lints]
+workspace = true
+
+[dependencies]
+dame-core = { version = "0.1.0", path = "../dame-core" }
+serde = { version = "1.0.230", features = ["derive"] }
+serde_json = "1.0.157"
+thiserror = "2.0.27"
+tokio = { version = "1.55.1", features = ["rt", "sync", "time", "macros", "net", "io-util", "signal"] }
+tracing = "0.1.45"
+
+[target.'cfg(unix)'.dependencies]
+rustix = { version = "1.1", features = ["process"] }
+
+[target.'cfg(windows)'.dependencies]
+uuid = { version = "1.30.0", features = ["v4"] }
+winsafe = { version = "0.0.29", features = ["kernel"] }
+
+[dev-dependencies]
+tempfile = "3.27.0"
+test-server = { path = "../test-server" }

@@ -9,7 +9,56 @@ use dame_core::View;
 use tempfile::TempDir;
 use test_server::{Reply, TestServer};
 
-fn dm(state: &TempDir, args: &[&str]) -> Command {
+/// A data directory whose worker ends with the test, even if that fails.
+struct State(TempDir);
+
+impl State {
+    fn new() -> Self {
+        State(TempDir::new().unwrap())
+    }
+
+    fn path(&self) -> &std::path::Path {
+        self.0.path()
+    }
+
+    /// What is safely on disk, unlike the live progress in the listing.
+    fn committed(&self) -> u64 {
+        match View::open(self.path()).unwrap() {
+            Some(v) => v.list().unwrap().iter().map(|d| d.committed_len).sum(),
+            None => 0,
+        }
+    }
+
+    fn kill_worker(&self) {
+        let status = text(&dm(self, &["status"]).output().unwrap());
+        let pid: String = status
+            .chars()
+            .skip_while(|c| !c.is_ascii_digit())
+            .take_while(char::is_ascii_digit)
+            .collect();
+        let (kill, args) = match cfg!(windows) {
+            true => ("taskkill", ["/F", "/PID", &pid]),
+            false => ("kill", ["-s", "KILL", &pid]),
+        };
+        let out = Command::new(kill).args(args).output().unwrap();
+        assert!(out.status.success(), "{status} {}", text(&out));
+        wait_for(|| text(&dm(self, &["status"]).output().unwrap()).contains("Nothing"));
+    }
+}
+
+impl Drop for State {
+    fn drop(&mut self) {
+        let _ = dm(self, &["stop"]).output();
+    }
+}
+
+fn ok(state: &State, args: &[&str]) -> String {
+    let out = dm(state, args).output().unwrap();
+    assert!(out.status.success(), "{args:?}: {}", text(&out));
+    text(&out)
+}
+
+fn dm(state: &State, args: &[&str]) -> Command {
     let mut c = Command::new(env!("CARGO_BIN_EXE_dm"));
     c.arg("--data-dir").arg(state.path()).args(args);
     c.stdout(Stdio::piped()).stderr(Stdio::piped());
@@ -82,37 +131,141 @@ fn wait_for(mut ready: impl FnMut() -> bool) {
     }
 }
 
-fn listing(state: &TempDir) -> String {
+fn listing(state: &State) -> String {
     text(&dm(state, &["list"]).output().unwrap())
 }
 
 #[tokio::test(flavor = "multi_thread")]
 async fn sigkill_then_resume() {
     let server = slow_then_fast().await;
-    let (state, dest) = (TempDir::new().unwrap(), TempDir::new().unwrap());
+    let (state, dest) = (State::new(), TempDir::new().unwrap());
     let dir = dest.path().to_str().unwrap();
-    let mut child = dm(&state, &["get", &server.url("/f.bin"), "-d", dir])
-        .spawn()
-        .unwrap();
-    // Wait for a checkpoint (every 2 s) and for the listing to work alongside it.
-    wait_for(|| {
-        let l = listing(&state);
-        l.contains("downloading") && !l.contains(" 0 B /")
-    });
-    let busy = dm(&state, &["cancel", "x"]).output().unwrap();
-    assert!(text(&busy).contains("already owns the engine"));
-    child.kill().unwrap();
-    child.wait().unwrap();
+    ok(&state, &["add", &server.url("/f.bin"), "-d", dir]);
+    wait_for(|| state.committed() > 0);
+    assert!(listing(&state).contains("downloading"));
+    state.kill_worker();
 
     let list = listing(&state);
     assert!(list.contains("queued"), "{list}");
     assert!(!dest.path().join("f.bin").exists());
-    let id = &list[..8];
-    let out = dm(&state, &["resume", id]).output().unwrap();
-    assert!(out.status.success(), "{}", text(&out));
+    ok(&state, &["resume", &list[..8]]);
     assert!(std::fs::read(dest.path().join("f.bin")).unwrap() == data());
     assert!(server.requests()[1].range_start().unwrap() > 0);
     assert_eq!(std::fs::read_dir(dest.path()).unwrap().count(), 1);
+}
+
+/// Half of the file, then nothing more until `go` is set.
+async fn stalling(go: &Arc<AtomicBool>) -> TestServer {
+    let go = go.clone();
+    TestServer::start(move |req, _| Reply {
+        stall_after: (!go.load(SeqCst)).then_some(2_000_000),
+        ..Reply::file(req, &data(), "\"v1\"")
+    })
+    .await
+}
+
+#[tokio::test(flavor = "multi_thread")]
+async fn downloads_in_the_background() {
+    let go = Arc::new(AtomicBool::new(false));
+    let server = stalling(&go).await;
+    let (state, dest) = (State::new(), TempDir::new().unwrap());
+    let dir = dest.path().to_str().unwrap();
+    let urls = [server.url("/a"), server.url("/b"), server.url("/c")];
+
+    // `output` waits until every copy of the pipe is closed, so this would hang
+    // if the worker had inherited it.
+    ok(&state, &["add", &urls[0], &urls[1], &urls[2], "-d", dir]);
+    wait_for(|| listing(&state).matches("2.0 MB / 4.0 MB").count() == 2);
+    assert!(ok(&state, &["status"]).contains("2 active, 1 waiting"));
+
+    // Commands reach running downloads and waiting ones.
+    let list = listing(&state);
+    let id = |n: usize| list.lines().nth(n).unwrap()[..8].to_string();
+    ok(&state, &["pause", &id(0)]);
+    // The third one takes the free place, and has data on disk once it shows.
+    wait_for(|| listing(&state).matches("2.0 MB / 4.0 MB").count() == 3);
+    assert!(listing(&state).lines().next().unwrap().contains("paused"));
+    ok(&state, &["cancel", &id(1), "--delete-partial"]);
+    assert!(listing(&state).contains("cancelled"));
+    ok(&state, &["limit", &id(2), "50M"]);
+    ok(&state, &["pause", "--all"]);
+    assert_eq!(listing(&state).matches("paused").count(), 2);
+    assert_eq!(std::fs::read_dir(dest.path()).unwrap().count(), 2);
+
+    go.store(true, SeqCst);
+    ok(&state, &["resume", "--background", &id(0)]);
+    ok(&state, &["resume", &id(2)]);
+    wait_for(|| listing(&state).matches("completed").count() == 2);
+    for f in ["a", "c"] {
+        assert!(std::fs::read(dest.path().join(f)).unwrap() == data());
+    }
+    assert!(!dest.path().join("b").exists());
+}
+
+#[tokio::test(flavor = "multi_thread")]
+async fn survives_the_command_that_started_it_and_then_ends() {
+    let go = Arc::new(AtomicBool::new(false));
+    let server = stalling(&go).await;
+    let (state, dest) = (State::new(), TempDir::new().unwrap());
+    let dir = dest.path().to_str().unwrap();
+    let mut get = dm(&state, &["get", &server.url("/f"), "-d", dir])
+        .env("DM_WORKER_IDLE", "0.5")
+        .spawn()
+        .unwrap();
+    wait_for(|| listing(&state).contains("2.0 MB"));
+    get.kill().unwrap();
+    get.wait().unwrap();
+    assert!(listing(&state).contains("downloading"));
+    // Neither a stopped download nor a worker that ends may lose anything.
+    ok(&state, &["stop"]);
+    assert!(listing(&state).contains("queued"));
+    go.store(true, SeqCst);
+
+    let out = dm(&state, &["run"])
+        .env("DM_WORKER_IDLE", "0.5")
+        .output()
+        .unwrap();
+    assert!(text(&out).contains("1 saved, 0 failed"), "{}", text(&out));
+    assert!(std::fs::read(dest.path().join("f")).unwrap() == data());
+    assert!(server.requests()[1].range_start().unwrap() > 0);
+    wait_for(|| ok(&state, &["status"]).contains("Nothing"));
+}
+
+#[tokio::test(flavor = "multi_thread")]
+async fn commands_at_the_same_time_share_one_worker() {
+    let server = TestServer::start(|req, _| Reply::file(req, b"hello", "\"v\"")).await;
+    let (state, dest) = (State::new(), TempDir::new().unwrap());
+    let dir = dest.path().to_str().unwrap();
+    let children: Vec<_> = (0..6)
+        .map(|n| {
+            let url = server.url(&format!("/{n}"));
+            dm(&state, &["get", &url, "-d", dir]).spawn().unwrap()
+        })
+        .collect();
+    for c in children {
+        let out = c.wait_with_output().unwrap();
+        assert!(out.status.success(), "{}", text(&out));
+    }
+    assert_eq!(listing(&state).matches("completed").count(), 6);
+    assert_eq!(server.requests().len(), 6);
+}
+
+#[tokio::test(flavor = "multi_thread")]
+async fn small_changes_need_no_worker() {
+    let server = TestServer::start(|req, _| Reply::file(req, b"hello", "\"v\"")).await;
+    let (state, dest) = (State::new(), TempDir::new().unwrap());
+    let dir = dest.path().to_str().unwrap();
+    ok(&state, &["add", "--paused", &server.url("/f"), "-d", dir]);
+    let id = listing(&state)[..8].to_string();
+    ok(&state, &["priority", &id, "high"]);
+    ok(&state, &["limit", &id, "1M"]);
+    assert!(ok(&state, &["show", &id]).contains("paused"));
+    assert!(ok(&state, &["status"]).contains("Nothing"));
+    assert!(server.requests().is_empty());
+    assert!(ok(&state, &["run"]).contains("queue is empty"));
+    ok(&state, &["resume", &id]);
+    let out = dm(&state, &["pause", &id]).output().unwrap();
+    assert!(!out.status.success() && text(&out).contains("already completed"));
 }
 
 #[tokio::test(flavor = "multi_thread")]
@@ -125,7 +278,7 @@ async fn ctrl_c_pauses() {
         ..Reply::file(req, &data(), "\"v1\"")
     })
     .await;
-    let (state, dest) = (TempDir::new().unwrap(), TempDir::new().unwrap());
+    let (state, dest) = (State::new(), TempDir::new().unwrap());
     let dir = dest.path().to_str().unwrap();
     let child = dm(&state, &["get", &server.url("/f.bin"), "-d", dir])
         .spawn()
@@ -172,7 +325,7 @@ async fn headers_are_saved_in_the_real_credential_store() {
         _ => Reply::new(401, ""),
     })
     .await;
-    let (state, dest) = (TempDir::new().unwrap(), TempDir::new().unwrap());
+    let (state, dest) = (State::new(), TempDir::new().unwrap());
     let dir = dest.path().to_str().unwrap();
     let real = |args: &[&str]| {
         let mut c = dm(&state, args);
@@ -184,7 +337,7 @@ async fn headers_are_saved_in_the_real_credential_store() {
     };
     let (url, header) = (server.url("/f"), format!("X-Key: {token}"));
 
-    let added = real(&["add", &url, "-d", dir, "-H", &header]);
+    let added = real(&["add", "--paused", &url, "-d", dir, "-H", &header]);
     assert!(added.status.success(), "{}", text(&added));
     assert!(!text(&added).contains("memory only"), "{}", text(&added));
     for file in std::fs::read_dir(state.path()).unwrap() {
@@ -195,7 +348,7 @@ async fn headers_are_saved_in_the_real_credential_store() {
     let id = view.list().unwrap()[0].id.clone();
     assert!(is_saved(&id));
 
-    let ran = real(&["run"]);
+    let ran = real(&["resume", &id]);
     assert!(ran.status.success(), "{}", text(&ran));
     assert_eq!(std::fs::read(dest.path().join("f")).unwrap(), b"ok");
     assert!(!is_saved(&id), "headers outlived the download");
@@ -210,7 +363,7 @@ async fn headers_work_without_a_credential_store() {
         _ => Reply::new(401, ""),
     })
     .await;
-    let (state, dest) = (TempDir::new().unwrap(), TempDir::new().unwrap());
+    let (state, dest) = (State::new(), TempDir::new().unwrap());
     let dir = dest.path().to_str().unwrap();
     let url = server.url("/f?token=hush-hush");
     let out = dm(&state, &["get", &url, "-d", dir, "-H", "X-Key: k"])
@@ -237,10 +390,11 @@ async fn queue_survives_ctrl_c_and_reports_failures() {
         },
     })
     .await;
-    let (state, dest) = (TempDir::new().unwrap(), TempDir::new().unwrap());
+    let (state, dest) = (State::new(), TempDir::new().unwrap());
     let dir = dest.path().to_str().unwrap();
     let (a, b, c) = (server.url("/a"), server.url("/b"), server.url("/c"));
-    let added = dm(&state, &["add", &a, &b, &c, "-d", dir])
+    let missing = server.url("/missing");
+    let added = dm(&state, &["add", &a, &b, &c, &missing, "-d", dir])
         .output()
         .unwrap();
     assert!(added.status.success(), "{}", text(&added));
@@ -251,10 +405,8 @@ async fn queue_survives_ctrl_c_and_reports_failures() {
     let out = child.wait_with_output().unwrap();
     assert_eq!(out.status.code(), Some(130), "{}", text(&out));
     stopped.store(true, SeqCst);
-    assert_eq!(listing(&state).matches("queued").count(), 3);
+    assert_eq!(listing(&state).matches("queued").count(), 4);
 
-    let missing = server.url("/missing");
-    dm(&state, &["add", &missing, "-d", dir]).status().unwrap();
     let out = dm(&state, &["run"]).output().unwrap();
     assert_eq!(out.status.code(), Some(1));
     let shown = text(&out);
@@ -262,6 +414,7 @@ async fn queue_survives_ctrl_c_and_reports_failures() {
         shown.contains("3 saved, 1 failed, 0 still queued"),
         "{shown}"
     );
+    assert!(listing(&state).contains("missing  (server returned HTTP 404)"));
     for f in ["a", "b", "c"] {
         assert!(std::fs::read(dest.path().join(f)).unwrap() == data());
     }
@@ -283,17 +436,11 @@ async fn sigkill_with_several_connections() {
         ..Reply::file(req, &body, "\"v\"")
     })
     .await;
-    let (state, dest) = (TempDir::new().unwrap(), TempDir::new().unwrap());
+    let (state, dest) = (State::new(), TempDir::new().unwrap());
     let dir = dest.path().to_str().unwrap();
-    let mut child = dm(&state, &["get", &server.url("/f"), "-d", dir])
-        .spawn()
-        .unwrap();
-    wait_for(|| {
-        let l = listing(&state);
-        l.contains("downloading") && !l.contains(" 0 B /")
-    });
-    child.kill().unwrap();
-    child.wait().unwrap();
+    ok(&state, &["add", &server.url("/f"), "-d", dir]);
+    wait_for(|| state.committed() > 0);
+    state.kill_worker();
     killed.store(true, SeqCst);
     assert!(server.requests().len() >= 4);
 

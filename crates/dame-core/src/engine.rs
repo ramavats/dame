@@ -100,7 +100,7 @@ struct Inner {
     client: Client,
     segment_client: Client,
     secrets: Box<dyn SecretStore>,
-    config: EngineConfig,
+    config: Mutex<EngineConfig>,
     /// Each active download with its own speed limit.
     active: Mutex<HashMap<String, Arc<Limiter>>>,
     limit: Arc<Limiter>,
@@ -244,7 +244,7 @@ impl Engine {
             segment_client: http::client(config.connect_timeout, config.read_timeout, true)?,
             secrets: Box::new(secrets),
             gate: Gate::new(config.max_active, config.max_per_host),
-            config,
+            config: Mutex::new(config),
             active: Mutex::default(),
             limit,
             memory: Arc::new(Semaphore::new(MEMORY_BUDGET)),
@@ -302,7 +302,11 @@ impl Engine {
                 .unwrap_or_else(|| "download".into()),
             url: url.into(),
             dest_dir,
-            status: Status::Queued,
+            status: if new.paused {
+                Status::Paused
+            } else {
+                Status::Queued
+            },
             expected_len: None,
             committed_len: 0,
             ranges: Ranges::default(),
@@ -352,9 +356,24 @@ impl Engine {
         Ok(d)
     }
 
+    /// Change settings while running. Downloads that are already transferring keep
+    /// their number of connections. The network timeouts cannot change.
+    pub fn configure(&self, change: impl FnOnce(&mut EngineConfig)) {
+        let mut config = self.0.config.lock().unwrap();
+        let old_rate = config.rate_limit;
+        change(&mut config);
+        // Setting it again would forget what was already used of the current one.
+        if config.rate_limit != old_rate {
+            self.0.limit.set(config.rate_limit);
+        }
+        self.0
+            .gate
+            .set_limits(config.max_active, config.max_per_host);
+    }
+
     /// Change the limit for all downloads together, in bytes per second.
     pub fn set_total_rate_limit(&self, rate: Option<u64>) {
-        self.0.limit.set(rate);
+        self.configure(|c| c.rate_limit = rate);
     }
 
     /// Change the limit of one download. It is remembered, and applies at once if
@@ -442,6 +461,46 @@ impl Engine {
         })
     }
 
+    /// Take an inactive download out of the queue. Use `Control` for an active one.
+    pub async fn pause(&self, id: &str) -> Result<Download> {
+        self.settle(id, |d| {
+            if d.status == Status::Queued {
+                d.status = Status::Paused;
+            }
+        })
+        .await
+    }
+
+    /// Record that an inactive download could not be started.
+    pub async fn fail(&self, id: &str, error: &Error) -> Result<Download> {
+        let error = error.to_string();
+        self.settle(id, |d| {
+            d.status = Status::Failed;
+            d.error = Some(error);
+        })
+        .await
+    }
+
+    async fn settle(
+        &self,
+        id: &str,
+        change: impl FnOnce(&mut Download) + Send + 'static,
+    ) -> Result<Download> {
+        let id = self.0.store.find(id)?.id;
+        let guard = ActiveGuard::new(&self.0, &id)?;
+        self.blocking(move |inner| {
+            let _guard = guard;
+            let mut d = inner.store.find(&id)?;
+            if d.status == Status::Completed {
+                return Err(Error::AlreadyCompleted(d.id));
+            }
+            change(&mut d);
+            inner.store.save(&d)?;
+            Ok(d)
+        })
+        .await
+    }
+
     /// Cancel an inactive download, optionally deleting its partial data.
     pub async fn cancel(&self, id: &str, delete_partial: bool) -> Result<Download> {
         let mut d = self.0.store.find(id)?;
@@ -487,6 +546,10 @@ impl Engine {
 type Turn = tokio::sync::oneshot::Receiver<Slot>;
 
 impl Inner {
+    fn config(&self) -> EngineConfig {
+        self.config.lock().unwrap().clone()
+    }
+
     fn join_queue(&self, d: &Download) -> Result<Turn> {
         let url = http::parse_url(&d.url)?;
         self.gate
@@ -591,7 +654,7 @@ impl Job {
                 failures = 0;
             }
             failures += 1;
-            let config = &self.inner.config;
+            let config = self.inner.config();
             let delay = match retry_delay(&error, failures, config.retry_delay) {
                 Some(delay) if failures <= config.max_retries => delay,
                 _ => return Err(error),
@@ -703,7 +766,7 @@ impl Job {
 
     /// Fill the gaps on disk. Returns a status if the user stopped it.
     async fn receive(&self, d: &mut Download, opened: Opened) -> Result<Option<Status>> {
-        let config = &self.inner.config;
+        let config = self.inner.config();
         let split = match (&d.validator, &d.content_encoding, d.expected_len) {
             (Some(validator), None, Some(_)) if config.max_segments > 1 => Some(Split {
                 validator: validator.clone(),
@@ -727,8 +790,8 @@ impl Job {
             spawn_blocking(move || {
                 let file = writer::open_part(&d)?;
                 let every = Checkpoints {
-                    bytes: inner.config.checkpoint_bytes,
-                    interval: inner.config.checkpoint_interval,
+                    bytes: config.checkpoint_bytes,
+                    interval: config.checkpoint_interval,
                 };
                 writer::write_chunks(file, rx, &inner.store, &d, &every, |n| {
                     progress.send_modify(|p| p.downloaded = n)
@@ -915,7 +978,7 @@ fn base64(data: &[u8]) -> String {
 }
 
 /// The database holds URLs and history, so other users must not read it.
-fn create_private_dir(dir: &Path) -> Result<()> {
+pub fn create_private_dir(dir: &Path) -> Result<()> {
     if dir.is_dir() {
         return Ok(());
     }

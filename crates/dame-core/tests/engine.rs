@@ -1085,3 +1085,26 @@ async fn too_large_for_the_disk_is_refused_before_writing() {
     assert!(std::fs::read(d.part_path()).unwrap() == part);
     assert_eq!(env.files().len(), 1);
 }
+
+#[tokio::test]
+async fn paused_downloads_stay_out_of_the_queue() {
+    let server = TestServer::start(|req, _| Reply::file(req, b"hi", "\"v\"")).await;
+    let env = Env::new();
+    let engine = env.engine();
+    let mut new = env.new_download(server.url("/a"));
+    new.paused = true;
+    let a = engine.add(new).await.unwrap();
+    let b = engine
+        .add(env.new_download(server.url("/b")))
+        .await
+        .unwrap();
+    assert_eq!(engine.pause(&b.id).await.unwrap().status, Status::Paused);
+    assert!(engine.start_queued().await.unwrap().is_empty());
+
+    let why = dame_core::Error::CredentialsNeeded;
+    let failed = engine.fail(&a.id, &why).await.unwrap();
+    assert_eq!(failed.error, Some(why.to_string()));
+    let done = engine.start(&a.id, vec![]).await.unwrap().wait().await;
+    assert_eq!(done.unwrap().error, None);
+    assert!(engine.pause(&a.id).await.is_err());
+}

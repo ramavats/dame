@@ -13,7 +13,7 @@ mod store;
 mod transfer;
 mod writer;
 
-pub use engine::{Control, Engine, EngineConfig, Handle, View};
+pub use engine::{Control, Engine, EngineConfig, Handle, View, create_private_dir};
 pub use error::{Error, Result};
 pub use http::redact;
 pub use model::{Download, NewDownload, Priority, Progress, Status};

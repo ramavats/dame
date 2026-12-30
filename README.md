@@ -33,12 +33,16 @@ image.iso            42%  1.9 GB / 4.6 GB  88.1 MB/s  0:30 left
 ^C
 Paused at 1.9 GB. Continue with: dm resume 3fa1b2c4
 
-$ dm resume 3fa1
-Saved /home/you/image.iso (4.6 GB, checksum verified)
+$ dm resume 3fa1 --background
+Continuing 3fa1b2c4  image.iso
+
+$ dm list
+3fa1b2c4  downloading       2.3 GB / 4.6 GB   50%   88.1 MB/s  image.iso
 ```
 
 ## Features
 
+- **Works in the background.** Add a download, close the terminal, and check on it later from another one.
 - **Resumes safely.** Partial data is reused only when the server proves the file is unchanged. Otherwise `dm` starts over and tells you why.
 - **Survives crashes.** Kill it mid-download and it picks up from the last saved checkpoint.
 - **Uses several connections** for large files, and falls back to one when the server can't handle it.
@@ -85,21 +89,30 @@ cargo build --release        # creates target/release/dm
 ## Usage
 
 ```sh
-dm get <url>                         # download now
+dm get <url>                         # download now and show the progress
 dm get <url> -d ~/Downloads -o name  # choose the folder and name
 dm get <url> --sha256 <hash>         # finish only if the checksum matches
 dm get <url> <url> <url>             # several at once
 
-dm add <url> --priority high         # queue for later
-dm run                               # download the whole queue
+dm add <url>                         # download in the background
+dm add <url> --priority high         # ahead of others that are waiting
+dm add <url> --paused                # only remember it for later
 
-dm list                              # everything, with short IDs
+dm list                              # everything, with progress and short IDs
 dm show <id>                         # details of one download
+dm pause <id>                        # or --all
 dm resume <id>                       # continue after a pause or failure
+dm resume <id> --background          # the same, without waiting for it
 dm cancel <id> --delete-partial      # stop and remove partial data
+
+dm status                            # is anything running in the background?
+dm stop                              # stop everything, keeping the queue
+dm run                               # continue the queue and show the progress
 ```
 
-The first few characters of an ID are enough. Ctrl-C pauses a single download, and leaves a batch in the queue.
+The first few characters of an ID are enough. Ctrl-C pauses the download that `dm get` or `dm resume` is showing. In `dm run` it works like `dm stop`. If you close the terminal instead, downloads carry on.
+
+After a restart of the computer, `dm run` picks up where things stopped. So does the next download you start.
 
 | Option | What it does | Default |
 |---|---|---|
@@ -110,13 +123,15 @@ The first few characters of an ID are enough. Ctrl-C pauses a single download, a
 | `--limit <rate>` | Total speed, such as `500K` or `2.5M` | none |
 | `--header-file <file>` | Extra request headers, one per line | |
 
+The limits work with `get`, `resume` and `run`. They apply to everything that is running, until the background worker ends.
 To limit a single download, use `dm limit <id> 500K`. It is remembered until you set it to `none`.
 
 ## How it works
 
 ```mermaid
 flowchart LR
-  CLI[dm] --> E[Engine]
+  CLI[dm] -->|private socket| W0[Background worker]
+  W0 --> E[Engine]
   E --> Q[Queue<br>priorities, limits, retries]
   Q --> C1[Connection 1]
   Q --> C2[Connection 2]
@@ -125,6 +140,8 @@ flowchart LR
   W --> P[(Partial file)]
   W --> D[(SQLite<br>confirmed ranges)]
 ```
+
+**One worker does the downloading.** `dm` starts it when it is needed and it ends 10 seconds after the last download. Commands reach it through a socket (a named pipe on Windows) that other users of the computer cannot use. It never listens on the network. If something goes wrong, `worker.log` in the data folder has the details.
 
 **Data first, then the record.** Bytes are flushed to disk before the database says they exist. After a crash, anything unconfirmed is simply downloaded again.
 
@@ -157,7 +174,7 @@ The engine and command line work, and every change is tested on **Linux, Windows
 
 Known limits:
 
-- Only one `dm` can transfer at a time. Meanwhile, others can `list` and `show`.
+- The worker keeps the proxy settings of the terminal it was started from.
 - Redirects from HTTPS to plain HTTP are refused.
 - On Windows, very large files pause briefly at the start when several connections are used, because Windows fills the gaps with zeros. A 4 GB file paused for 1 to 3 seconds on an SSD. A hard disk will take longer; `--segments 1` avoids it.
 - URLs are stored as given, so tokens in a query string end up in the local database.
@@ -175,6 +192,7 @@ cargo run --release -p benchmarks    # about 20 seconds
 | Folder | Contents |
 |---|---|
 | `crates/dame-core` | The engine |
+| `crates/dame-worker` | The background worker, and the client to talk to it |
 | `crates/test-server` | An HTTP server that misbehaves on request, for the tests |
 | `apps/cli` | The `dm` command |
 | `benchmarks` | Speed and memory measurements |

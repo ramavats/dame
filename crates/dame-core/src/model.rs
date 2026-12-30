@@ -1,8 +1,11 @@
 use std::path::PathBuf;
 
+use serde::{Deserialize, Serialize};
+
 use crate::segments::Ranges;
 
-#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+#[derive(Debug, Clone, Copy, PartialEq, Eq, Serialize, Deserialize)]
+#[serde(rename_all = "lowercase")]
 pub enum Status {
     Queued,
     Downloading,
@@ -55,7 +58,8 @@ impl Status {
 }
 
 /// Higher priorities start first. The numbers are stored; do not change them.
-#[derive(Debug, Clone, Copy, Default, PartialEq, Eq, PartialOrd, Ord)]
+#[derive(Debug, Clone, Copy, Default, PartialEq, Eq, PartialOrd, Ord, Serialize, Deserialize)]
+#[serde(rename_all = "lowercase")]
 pub enum Priority {
     Low = 0,
     #[default]
@@ -131,7 +135,7 @@ impl Download {
     }
 }
 
-#[derive(Debug, Clone, Default)]
+#[derive(Debug, Clone, Default, Serialize, Deserialize)]
 pub struct NewDownload {
     pub url: String,
     pub dest_dir: PathBuf,
@@ -140,6 +144,8 @@ pub struct NewDownload {
     /// All custom headers are treated as secrets.
     pub headers: Vec<(String, String)>,
     pub priority: Priority,
+    /// Record it, but leave it out of the queue until it is resumed.
+    pub paused: bool,
 }
 
 #[derive(Debug, Clone)]
